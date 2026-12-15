@@ -1,0 +1,203 @@
+.button,
+.primary,
+.danger,
+.quiet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 10px;
+  border: 1px solid var(--field-line);
+  background: transparent;
+  font-weight: 600;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .button:hover:not(:disabled),
+  .quiet:hover:not(:disabled) {
+    background: var(--accent-soft);
+  }
+}
+.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.danger {
+  border-color: transparent;
+  background: var(--danger);
+  color: var(--on-danger);
+}
+.quiet {
+  border-color: transparent;
+  color: var(--accent);
+  padding: 0 12px;
+}
+.iconButton {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--accent);
+}
+@media (hover: hover) {
+  .iconButton:hover {
+    background: var(--accent-soft);
+  }
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+}
+.field > label,
+.field > span {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.inputWrap {
+  position: relative;
+}
+.input {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  border: 1px solid var(--field-line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 1rem; /* 16px 未満だと iPhone が自動で拡大する */
+}
+.inputWrap .input {
+  padding-right: 52px;
+}
+.input[aria-invalid] {
+  border-color: var(--danger);
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+.input::placeholder {
+  color: var(--muted);
+  opacity: 0.8;
+}
+textarea.input {
+  min-height: 112px;
+  resize: vertical;
+}
+.masked {
+  -webkit-text-security: disc;
+}
+.mono {
+  font-family: var(--mono);
+}
+.inputButton {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--accent);
+}
+.hint {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.error {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 0.9375rem;
+  color: var(--danger);
+}
+.error svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.toastArea {
+  position: fixed;
+  z-index: 50;
+  inset-inline: 16px;
+  bottom: calc(84px + var(--safe-bottom));
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 0.9375rem;
+  pointer-events: auto;
+  animation: toast-in 180ms ease-out;
+}
+.toast svg {
+  flex: none;
+}
+.toast button {
+  margin: -6px -8px -6px 4px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 24px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  animation: toast-in 180ms ease-out;
+}
+.dialog::backdrop {
+  background: rgb(8 22 18 / 0.5);
+}
+.dialog h2 {
+  font-size: 1.1875rem;
+}
+.dialog p {
+  margin-top: 8px;
+  color: var(--muted);
+}
+.dialogActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+}
+@media (min-width: 768px) {
+  .toastArea {
+    bottom: 88px; /* 詳細と編集の操作ボタンに重ねない */
+  }
+}

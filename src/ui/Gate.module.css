@@ -1,0 +1,150 @@
+/* ロック中は扉の色で画面全体を塗り、開いている状態とひと目で区別する */
+.gate {
+  /* 扉の上では、部品の色を扉に合わせて置き換える */
+  --ink: #f4faf8;
+  --muted: #c9e0d9;
+  --surface: rgb(0 0 0 / 0.2);
+  --field-line: rgb(244 250 248 / 0.55);
+  --accent: #d9f3ea;
+  --accent-soft: rgb(255 255 255 / 0.14);
+  --danger: #ffd0c9;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 32px;
+  padding: calc(32px + var(--safe-top)) 24px calc(28px + var(--safe-bottom));
+  background: var(--door);
+  color: var(--on-door);
+}
+.mark {
+  flex: 1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 18px;
+}
+.mark h1 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.mark svg {
+  transition: transform 220ms ease-in-out;
+}
+.mark[data-busy] svg {
+  transform: rotate(90deg);
+}
+.panel {
+  width: min(400px, 100%);
+  display: grid;
+  gap: 12px;
+}
+.lead {
+  color: var(--muted);
+}
+.panel h1 {
+  font-size: 1.5rem;
+}
+.gateError {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  min-height: 3em;
+  font-size: 0.9375rem;
+  color: var(--danger);
+}
+.gateError svg {
+  flex: none;
+  margin-top: 3px;
+}
+.gateError:empty {
+  visibility: hidden;
+}
+.doorButton {
+  min-height: 52px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--on-door);
+  color: #0b4a3d;
+  font-weight: 700;
+}
+.doorButton:disabled {
+  opacity: 0.45;
+}
+.ghost {
+  min-height: 52px;
+  padding: 0 20px;
+  border: 1px solid var(--field-line);
+  border-radius: 12px;
+  background: transparent;
+  font-weight: 600;
+}
+@media (hover: hover) {
+  .ghost:hover {
+    background: var(--accent-soft);
+  }
+}
+.notice {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 0.9375rem;
+}
+.steps {
+  display: grid;
+  gap: 16px;
+}
+.plate {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #f4faf8;
+  --ink: #15241f;
+  --accent: #0b6b57;
+  --accent-soft: #dcebe6;
+}
+.check {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  min-height: 44px;
+  padding: 8px 0;
+  cursor: pointer;
+}
+.check input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 1px 0 0;
+  accent-color: #5cc8aa;
+}
+.fileRow {
+  display: grid;
+  gap: 6px;
+}
+
+/* 解錠した瞬間だけ、扉が上へ開く */
+.door {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--door);
+  pointer-events: none;
+  animation: door-open 240ms cubic-bezier(0.5, 0, 0.2, 1) forwards;
+}
+@keyframes door-open {
+  to {
+    transform: translateY(-100%);
+  }
+}
+@media (min-width: 768px) {
+  .gate {
+    justify-content: center;
+    gap: 40px;
+  }
+  .mark {
+    flex: none;
+  }
+}

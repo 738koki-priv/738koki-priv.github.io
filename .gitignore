@@ -1,0 +1,11 @@
+node_modules/
+dist/
+test-results/
+playwright-report/
+*.local
+.env*
+
+# 機密になりうるファイル（仕様8節）
+*.kdbx
+*.csv
+client_secret*.json

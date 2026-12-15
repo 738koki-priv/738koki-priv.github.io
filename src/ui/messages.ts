@@ -1,0 +1,20 @@
+import { VaultError, type VaultErrorCode } from "../core/errors";
+
+const MESSAGES: Record<VaultErrorCode, string> = {
+  "wrong-password": "パスワードが違います。大文字・小文字と、入力モードを確かめてください。",
+  "not-kdbx": "KDBX 形式のファイルではありません。KeePass 系アプリの .kdbx ファイルを選んでください。",
+  corrupt: "ファイルが壊れていて読み込めません。別のバックアップを試してください。",
+  unsupported:
+    "このファイルの暗号設定には対応していません。KeePassXC で標準の設定に変えてから読み込んでください。",
+  busy: "別のタブかウィンドウで保管庫を開いています。そちらをロックするか閉じてから、もう一度開いてください。",
+  "no-vault": "この端末に保管庫が見つかりません。ページを再読み込みしてください。",
+  storage: "端末に保存できませんでした。空き容量と、プライベートブラウズでないことを確かめてください。",
+  "invalid-input": "入力内容を確かめてください。",
+};
+
+/** 例外の中身は機密値を含みうるため画面に出さず、種類に応じた文言だけを返す。 */
+export function errorMessage(e: unknown): string {
+  return e instanceof VaultError
+    ? MESSAGES[e.code]
+    : "処理を完了できませんでした。ページを再読み込みして、もう一度試してください。";
+}
