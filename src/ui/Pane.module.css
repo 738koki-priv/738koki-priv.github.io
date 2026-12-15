@@ -1,0 +1,291 @@
+.pane {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 56px;
+  padding: calc(6px + var(--safe-top)) 8px 6px;
+}
+.bar h1 {
+  font-size: 1.0625rem;
+}
+.spacer {
+  flex: 1;
+}
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 20px 32px;
+  overscroll-behavior: contain;
+}
+.scroll > * {
+  max-width: 640px;
+  margin-inline: auto;
+}
+.hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 18px;
+}
+.hero > div {
+  min-width: 0;
+}
+.hero h1 {
+  font-size: 1.5rem;
+  overflow-wrap: anywhere;
+}
+.hero p {
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+
+/* 項目1つにつき1行。値を主役にし、名前は添える */
+.fieldRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.fieldRow dt {
+  grid-column: 1;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.fieldRow dd {
+  grid-column: 1;
+  min-height: 1.9em;
+  overflow-wrap: anywhere;
+}
+.fieldRow .multiline {
+  white-space: pre-wrap;
+}
+.fieldRow pre {
+  margin: 4px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fieldActions {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: flex;
+  margin-inline-end: -10px;
+}
+.dots {
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+.sectionTitle {
+  margin-top: 28px;
+  padding-bottom: 8px;
+  font-size: 0.9375rem;
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fields + .tags,
+section + .tags {
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.tags li {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 15px;
+  background: var(--accent-soft);
+  font-size: 0.875rem;
+}
+.tags button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-inline-end: -10px;
+  border: 0;
+  background: transparent;
+}
+.meta {
+  display: grid;
+  gap: 4px;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.scroll > .meta {
+  margin-top: 24px;
+}
+.meta div {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+}
+.meta dd {
+  overflow-wrap: anywhere;
+}
+.note {
+  font-size: 0.9375rem;
+  color: var(--muted);
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px calc(10px + var(--safe-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.save {
+  min-width: 120px;
+}
+.remove {
+  color: var(--danger);
+}
+
+/* ---- 編集 ---- */
+.form {
+  display: grid;
+  gap: 18px;
+  padding-top: 4px;
+}
+.add {
+  justify-self: start;
+  margin-inline-start: -12px;
+}
+.extra {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 14px 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.extra legend {
+  padding: 0 6px;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.extraActions {
+  display: flex;
+  align-items: center;
+}
+.extraActions button {
+  margin-inline-end: -8px;
+}
+.checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.checkbox input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.types {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.types button {
+  display: grid;
+  align-content: space-between;
+  gap: 18px;
+  width: 100%;
+  height: 100%;
+  min-height: 96px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: transparent;
+  font-weight: 600;
+  text-align: start;
+}
+@media (hover: hover) {
+  .types button:hover {
+    background: var(--accent-soft);
+  }
+}
+.types svg {
+  color: var(--accent);
+}
+
+/* ---- 設定 ---- */
+.section {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding: 20px 0 24px;
+}
+.section + .section {
+  border-top: 1px solid var(--line);
+}
+.section > * {
+  max-width: 100%;
+}
+.section h2 {
+  font-size: 1.0625rem;
+}
+.choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 16px;
+  width: 100%;
+}
+.choice select {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--field-line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.rowButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.restore {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+}
+.restore > button {
+  justify-self: start;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 768px) {
+  .back {
+    display: none;
+  }
+  .bar {
+    padding-inline: 20px;
+  }
+  .scroll,
+  .actions {
+    padding-inline: 32px;
+  }
+}

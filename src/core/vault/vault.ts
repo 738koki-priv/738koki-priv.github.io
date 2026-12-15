@@ -1,0 +1,389 @@
+/** 保管庫（KDBX）の読み書き。UI はこのクラスの戻り値だけを扱い、kdbxweb には触れない。 */
+import { VaultError } from "../errors";
+import { wipe } from "../unlock/master-password";
+import {
+  applyDefaultKdf,
+  kdbxweb,
+  readKdf,
+  stripIllegalXmlChars,
+  upgradeIfWeak,
+  type KdfInfo,
+} from "./engine";
+import {
+  FAVORITE_TAG,
+  ITEM_TYPE,
+  STANDARD_FIELDS,
+  TITLE,
+  isReservedKey,
+  knownField,
+  typeDef,
+  type FieldDef,
+  type ItemType,
+} from "./schema";
+import { normalize } from "./search";
+
+const { ProtectedValue } = kdbxweb;
+type Entry = kdbxweb.KdbxEntry;
+type Group = kdbxweb.KdbxGroup;
+type FieldValue = kdbxweb.KdbxEntryField;
+
+export const HISTORY_MAX = 10;
+
+/** 一覧に出す情報。機密値は含まない。 */
+export interface ItemSummary {
+  id: string;
+  type: ItemType;
+  title: string;
+  userName: string;
+  tags: string[];
+  favorite: boolean;
+  modified: number;
+  searchText: string;
+}
+
+export interface FieldView {
+  key: string;
+  label: string;
+  protected: boolean;
+  multiline: boolean;
+  kind: FieldDef["kind"];
+  /** 保護フィールドは null。表示やコピーの直前に Vault.readField で取り出す */
+  value: string | null;
+}
+
+export interface ItemDetail extends ItemSummary {
+  fields: FieldView[];
+  /** 定義にない項目（利用者が足したもの、他のアプリが書いたもの） */
+  extras: FieldView[];
+  groupPath: string;
+  attachments: string[];
+  created: number;
+}
+
+export interface ExtraDraft {
+  key: string;
+  value: string;
+  protected: boolean;
+}
+
+export interface ItemDraft {
+  type: ItemType;
+  title: string;
+  tags: string[];
+  favorite: boolean;
+  values: Record<string, string>;
+  extras: ExtraDraft[];
+}
+
+const text = (v: FieldValue | undefined): string =>
+  v === undefined ? "" : typeof v === "string" ? v : v.getText();
+
+export class Vault {
+  private constructor(private readonly db: kdbxweb.Kdbx) {}
+
+  static create(credentials: kdbxweb.Credentials, name = "保管庫"): Vault {
+    const db = kdbxweb.Kdbx.create(credentials, name);
+    applyDefaultKdf(db);
+    db.meta.historyMaxItems = HISTORY_MAX;
+    return new Vault(db);
+  }
+
+  static async open(bytes: ArrayBuffer, credentials: kdbxweb.Credentials): Promise<Vault> {
+    let db: kdbxweb.Kdbx;
+    try {
+      db = await kdbxweb.Kdbx.load(bytes, credentials);
+    } catch (e) {
+      wipe(credentials.passwordHash);
+      throw toVaultError(e);
+    }
+    db.xml = undefined; // 読み込みに使った XML を抱え続けない
+    return new Vault(db);
+  }
+
+  /** 外から取り込んだファイルを、このアプリの要件に合わせる。中身は変えない。 */
+  adopt(): { upgraded: boolean } {
+    const upgraded = upgradeIfWeak(this.db);
+    this.db.createRecycleBin();
+    return { upgraded };
+  }
+
+  async toBytes(): Promise<ArrayBuffer> {
+    const bytes = await this.db.save();
+    this.db.xml = undefined;
+    return bytes;
+  }
+
+  get kdf(): KdfInfo {
+    return readKdf(this.db);
+  }
+
+  get formatVersion(): string {
+    return `KDBX ${this.db.versionMajor}.${this.db.versionMinor}`;
+  }
+
+  /* ---------- 読み取り ---------- */
+
+  list(): ItemSummary[] {
+    const out: ItemSummary[] = [];
+    for (const entry of this.db.getDefaultGroup().allEntries()) {
+      if (!this.inRecycleBin(entry)) out.push(summarize(entry));
+    }
+    return out;
+  }
+
+  detail(id: string): ItemDetail | null {
+    const entry = this.find(id);
+    if (!entry || this.inRecycleBin(entry)) return null;
+    const summary = summarize(entry);
+    const def = typeDef(summary.type);
+    return {
+      ...summary,
+      fields: def.fields
+        .map((f) => viewField(entry, f.key, f))
+        .filter((f) => text(entry.fields.get(f.key)) !== ""),
+      extras: extraKeys(entry).map((key) => viewField(entry, key, knownField(key))),
+      groupPath: groupPath(entry.parentGroup),
+      attachments: [...entry.binaries.keys()],
+      created: entry.times.creationTime?.getTime() ?? 0,
+    };
+  }
+
+  /** 1つのフィールドの値を平文で返す。戻り値を state などに長く持たないこと。 */
+  readField(id: string, key: string): string {
+    return text(this.find(id)?.fields.get(key));
+  }
+
+  draft(id: string): ItemDraft | null {
+    const entry = this.find(id);
+    if (!entry) return null;
+    const summary = summarize(entry);
+    const values: Record<string, string> = {};
+    for (const f of typeDef(summary.type).fields) values[f.key] = text(entry.fields.get(f.key));
+    return {
+      type: summary.type,
+      title: summary.title,
+      tags: summary.tags,
+      favorite: summary.favorite,
+      values,
+      extras: extraKeys(entry).map((key) => {
+        const v = entry.fields.get(key);
+        return { key, value: text(v), protected: v instanceof ProtectedValue };
+      }),
+    };
+  }
+
+  /* ---------- 書き込み ---------- */
+
+  /** id が null なら新規作成。変更がなければ履歴も更新日時も動かさない。 */
+  save(id: string | null, draft: ItemDraft): string {
+    const title = clean(draft.title).trim();
+    if (!title) throw new VaultError("invalid-input", "title is empty");
+    const def = typeDef(draft.type);
+
+    const existing = id === null ? null : this.find(id);
+    if (id !== null && !existing) throw new VaultError("invalid-input", "item not found");
+
+    const next = new Map<string, FieldValue>();
+    const put = (key: string, value: string, protect: boolean) =>
+      next.set(key, protect ? ProtectedValue.fromString(value) : clean(value));
+    const keepProtected = (key: string) => existing?.fields.get(key) instanceof ProtectedValue;
+
+    put(TITLE, title, keepProtected(TITLE));
+    for (const f of def.fields) {
+      const value = draft.values[f.key] ?? "";
+      if (value !== "" || isStandard(f.key)) put(f.key, value, !!f.protected || keepProtected(f.key));
+    }
+    for (const extra of draft.extras) {
+      const key = clean(extra.key).trim();
+      if (key === "") throw new VaultError("invalid-input", "field name is empty");
+      if (next.has(key) || key === ITEM_TYPE) throw new VaultError("invalid-input", "duplicate field name");
+      put(key, extra.value, extra.protected || !!knownField(key)?.protected);
+    }
+    for (const key of STANDARD_FIELDS) if (!next.has(key)) put(key, "", key === "Password");
+    // ItemType のない既存の項目は、login のままならフィールドを足さない
+    if (def.id !== "login" || !existing || existing.fields.has(ITEM_TYPE)) next.set(ITEM_TYPE, def.id);
+
+    const tags = toTags(draft.tags, draft.favorite);
+
+    if (existing) {
+      if (sameFields(existing.fields, next) && sameTags(existing.tags, tags)) return existing.uuid.id;
+      this.remember(existing);
+      existing.fields = next;
+      existing.tags = tags;
+      existing.times.update();
+      return existing.uuid.id;
+    }
+    const entry = this.db.createEntry(this.db.getDefaultGroup());
+    entry.fields = next;
+    entry.tags = tags;
+    return entry.uuid.id;
+  }
+
+  setFavorite(id: string, favorite: boolean): void {
+    const entry = this.find(id);
+    if (!entry) return;
+    entry.tags = toTags(
+      entry.tags.filter((t) => t !== FAVORITE_TAG),
+      favorite,
+    );
+    entry.times.update();
+  }
+
+  duplicate(id: string): string {
+    const source = this.find(id);
+    if (!source) throw new VaultError("invalid-input", "item not found");
+    const copy = this.db.createEntry(source.parentGroup ?? this.db.getDefaultGroup());
+    const { uuid, times } = copy;
+    copy.copyFrom(source);
+    copy.uuid = uuid;
+    copy.times = times;
+    copy.fields.set(TITLE, `${text(source.fields.get(TITLE))} のコピー`);
+    return uuid.id;
+  }
+
+  /** ごみ箱へ移す。 */
+  remove(id: string): void {
+    const entry = this.find(id);
+    if (!entry || this.inRecycleBin(entry)) return;
+    this.db.createRecycleBin(); // 無効なままだと完全に消えてしまうため、必ず用意する
+    this.db.remove(entry);
+  }
+
+  /** ごみ箱から元のグループへ戻す。元のグループがなければルート直下に置く。 */
+  restore(id: string): void {
+    const entry = this.find(id);
+    if (!entry || !this.inRecycleBin(entry)) return;
+    const previous = entry.previousParentGroup && this.db.getGroup(entry.previousParentGroup);
+    const target = previous && !this.groupInRecycleBin(previous) ? previous : this.db.getDefaultGroup();
+    this.db.move(entry, target);
+  }
+
+  /** 資格情報と保護フィールドをゼロ埋めする。以後このインスタンスは使えない。 */
+  dispose(): void {
+    wipe(this.db.credentials.passwordHash);
+    wipe(this.db.credentials.keyFileHash);
+    for (const entry of this.db.getDefaultGroup().allEntries()) {
+      for (const e of [entry, ...entry.history]) {
+        for (const v of e.fields.values()) if (v instanceof ProtectedValue) wipe(v);
+        e.fields.clear();
+      }
+    }
+    this.db.groups = [];
+    this.db.xml = undefined;
+  }
+
+  /* ---------- 内部 ---------- */
+
+  private find(id: string): Entry | null {
+    for (const entry of this.db.getDefaultGroup().allEntries()) if (entry.uuid.id === id) return entry;
+    return null;
+  }
+
+  private remember(entry: Entry): void {
+    entry.pushHistory();
+    const max = this.db.meta.historyMaxItems ?? HISTORY_MAX;
+    if (max >= 0 && entry.history.length > max) entry.removeHistory(0, entry.history.length - max);
+  }
+
+  private inRecycleBin(entry: Entry): boolean {
+    return this.groupInRecycleBin(entry.parentGroup);
+  }
+
+  private groupInRecycleBin(group: Group | undefined): boolean {
+    const bin = this.db.meta.recycleBinUuid;
+    if (!bin) return false;
+    for (let g = group; g; g = g.parentGroup) if (g.uuid.equals(bin)) return true;
+    return false;
+  }
+}
+
+function summarize(entry: Entry): ItemSummary {
+  const field = (key: string) => text(entry.fields.get(key));
+  const tags = entry.tags.filter((t) => t !== FAVORITE_TAG);
+  const searchable = [field(TITLE), field("UserName"), field("URL"), field("Notes"), ...tags];
+  for (const [key, value] of entry.fields) {
+    if (typeof value === "string" && !isStandard(key) && key !== ITEM_TYPE) searchable.push(value);
+  }
+  return {
+    id: entry.uuid.id,
+    type: typeDef(field(ITEM_TYPE)).id,
+    title: field(TITLE),
+    userName: field("UserName"),
+    tags,
+    favorite: entry.tags.includes(FAVORITE_TAG),
+    modified: entry.times.lastModTime?.getTime() ?? 0,
+    searchText: normalize(searchable.join("\n")),
+  };
+}
+
+/** 現在のタイプの定義にない項目。空の標準フィールドは出さない。 */
+function extraKeys(entry: Entry): string[] {
+  const own = new Set(typeDef(text(entry.fields.get(ITEM_TYPE))).fields.map((f) => f.key));
+  return [...entry.fields.keys()].filter(
+    (key) =>
+      key !== TITLE &&
+      key !== ITEM_TYPE &&
+      !own.has(key) &&
+      !(isReservedKey(key) && text(entry.fields.get(key)) === ""),
+  );
+}
+
+function viewField(entry: Entry, key: string, def: FieldDef | undefined): FieldView {
+  const value = entry.fields.get(key);
+  const isProtected = !!def?.protected || value instanceof ProtectedValue;
+  const plain = text(value);
+  return {
+    key,
+    label: def?.label ?? key,
+    protected: isProtected,
+    multiline: !!def?.multiline || plain.includes("\n"),
+    kind: def?.kind,
+    value: isProtected ? null : plain,
+  };
+}
+
+function groupPath(group: Group | undefined): string {
+  const names: string[] = [];
+  for (let g = group; g?.parentGroup; g = g.parentGroup) names.unshift(g.name ?? "");
+  return names.join(" / ");
+}
+
+const isStandard = (key: string): boolean => (STANDARD_FIELDS as readonly string[]).includes(key);
+const clean = (s: string): string => stripIllegalXmlChars(s).replace(/\r\n?/g, "\n");
+
+/** KDBX のタグは , と ; で区切られるため、名前の中には使えない。 */
+export function cleanTag(tag: string): string {
+  return clean(tag)
+    .replace(/[,;\n\t]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function toTags(tags: string[], favorite: boolean): string[] {
+  const set = new Set(tags.map(cleanTag).filter(Boolean));
+  if (favorite) set.add(FAVORITE_TAG);
+  return [...set];
+}
+
+function sameFields(a: Map<string, FieldValue>, b: Map<string, FieldValue>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, value] of b) {
+    const old = a.get(key);
+    if (old === undefined || typeof old !== typeof value || text(old) !== text(value)) return false;
+  }
+  return true;
+}
+
+const sameTags = (a: string[], b: string[]): boolean =>
+  a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
+
+function toVaultError(e: unknown): VaultError {
+  if (e instanceof VaultError) return e;
+  const codes = kdbxweb.Consts.ErrorCodes;
+  if (e instanceof kdbxweb.KdbxError) {
+    if (e.code === codes.InvalidKey) return new VaultError("wrong-password");
+    if (e.code === codes.BadSignature) return new VaultError("not-kdbx");
+    if (e.code === codes.InvalidVersion || e.code === codes.Unsupported) return new VaultError("unsupported");
+  }
+  return new VaultError("corrupt");
+}
