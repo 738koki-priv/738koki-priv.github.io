@@ -7,9 +7,11 @@ import { useApp } from "./context";
 import { FilePicker } from "./FilePicker";
 import { formatDateTime } from "./format";
 import { Icon } from "./Icon";
+import { quickName } from "./device";
 import { errorMessage } from "./messages";
 import { nav } from "./nav";
 import { PasswordInput } from "./PasswordInput";
+import { QuickRegister } from "./QuickRegister";
 import shared from "./shared.module.css";
 import s from "./Pane.module.css";
 
@@ -38,6 +40,22 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
     if (!ok) return;
     try {
       await session.eraseDevice();
+    } catch (e) {
+      toast({ text: errorMessage(e), tone: "error" });
+    }
+  };
+
+  const dropQuick = async () => {
+    const ok = await confirm({
+      title: `${quickName} での解錠をやめますか`,
+      body: "次からはマスターパスワードで開きます。この設定画面からいつでも登録し直せます。",
+      action: "解除する",
+    });
+    if (!ok) return;
+    try {
+      await session.dropQuick();
+      updateSettings({ quickPromptClosed: true });
+      toast({ text: "解除しました" });
     } catch (e) {
       toast({ text: errorMessage(e), tone: "error" });
     }
@@ -79,6 +97,44 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
             </button>
           </div>
           <Restore count={snap.items.length} />
+        </Section>
+
+        <Section title="解錠">
+          {!snap.quickSupported ? (
+            <p className={s.note}>
+              この環境では生体認証や PIN を使えないため、マスターパスワードで開きます。
+            </p>
+          ) : snap.quick ? (
+            <>
+              <p className={s.note}>
+                この端末は {quickName} で開けます（{formatDateTime(snap.quick.createdAt)} に登録）。
+              </p>
+              <Choice
+                label="マスターパスワードの入力"
+                value={settings.masterEveryDays}
+                options={[
+                  [7, "7日ごと"],
+                  [30, "30日ごと"],
+                  [90, "90日ごと"],
+                ]}
+                onChange={(v) => updateSettings({ masterEveryDays: v as Settings["masterEveryDays"] })}
+              />
+              <p className={s.note}>前回の入力は {formatDateTime(snap.quick.masterAt)} です。</p>
+              <QuickRegister key={snap.quick.createdAt} again />
+              <button
+                type="button"
+                className={`${shared.button} ${s.remove}`}
+                onClick={() => void dropQuick()}
+              >
+                解除する
+              </button>
+            </>
+          ) : (
+            <>
+              <p className={s.note}>マスターパスワードの代わりに、{quickName} で開けるようにします。</p>
+              <QuickRegister />
+            </>
+          )}
         </Section>
 
         <Section title="ロック">

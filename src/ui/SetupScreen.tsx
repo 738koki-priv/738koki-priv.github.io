@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { MASTER_MIN, MASTER_RECOMMENDED, checkMasterPassword } from "../core/unlock/master-password";
 import { useApp } from "./context";
+import { isIPhone } from "./device";
 import { Icon, Keyhole } from "./Icon";
 import { errorMessage } from "./messages";
 import { PasswordInput } from "./PasswordInput";
@@ -10,7 +11,6 @@ import s from "./Gate.module.css";
 
 type Step = "choose" | "password" | "paper" | "import";
 
-const isIPhone = /iPhone|iPad/.test(navigator.userAgent);
 const isStandalone = window.matchMedia("(display-mode: standalone)").matches;
 
 export function SetupScreen() {

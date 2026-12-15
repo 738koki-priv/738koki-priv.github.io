@@ -265,6 +265,10 @@ section + .tags {
   flex-wrap: wrap;
   gap: 10px;
 }
+.register {
+  display: grid;
+  gap: 12px;
+}
 .restore {
   display: grid;
   gap: 12px;

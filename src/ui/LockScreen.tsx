@@ -1,5 +1,7 @@
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
+import { needsMasterPassword } from "../core/unlock/quick-unlock";
 import { useApp } from "./context";
+import { quickName } from "./device";
 import { Icon, Keyhole } from "./Icon";
 import { errorMessage } from "./messages";
 import { PasswordInput } from "./PasswordInput";
@@ -8,24 +10,46 @@ import s from "./Gate.module.css";
 const canAutoFocus = window.matchMedia("(pointer: fine)").matches;
 
 export function LockScreen() {
-  const { session } = useApp();
+  const { session, settings } = useApp();
+  const { quick, quickSupported, quickBlocked } = useSyncExternalStore(
+    session.subscribe,
+    session.getSnapshot,
+  );
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wantsMaster, setWantsMaster] = useState(false);
   const input = useRef<HTMLInputElement>(null);
 
-  const unlock = async () => {
-    if (!password || busy) return;
+  const expired = !!quick && needsMasterPassword(quick, settings.masterEveryDays);
+  const quickReady = !!quick && quickSupported && !quickBlocked && !expired;
+  const showQuick = quickReady && !wantsMaster;
+
+  const unlock = async (open: () => Promise<void>, after?: () => void) => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await session.unlock(password);
+      await open();
     } catch (e) {
       setError(errorMessage(e));
       setBusy(false);
-      requestAnimationFrame(() => input.current?.select());
+      after?.();
     }
   };
+  const withPassword = () => {
+    if (!password) return;
+    void unlock(
+      () => session.unlock(password),
+      () => requestAnimationFrame(() => input.current?.select()),
+    );
+  };
+
+  const reason = quickBlocked
+    ? "本人確認が3回続けて完了しなかったため、マスターパスワードで開いてください。"
+    : expired
+      ? `忘れないように、${settings.masterEveryDays}日に一度はマスターパスワードで開きます。`
+      : null;
 
   return (
     <main className={s.gate}>
@@ -34,36 +58,86 @@ export function LockScreen() {
         <h1>ロック中</h1>
       </div>
       <div className={s.panel}>
-        <PasswordInput
-          ref={input}
-          label="マスターパスワード"
-          value={password}
-          onChange={(v) => {
-            setPassword(v);
-            setError(null);
-          }}
-          onEnter={() => void unlock()}
-          disabled={busy}
-          invalid={!!error}
-          describedBy="unlock-error"
-          autoFocus={canAutoFocus}
-        />
-        <p id="unlock-error" className={s.gateError} role="alert">
-          {error && (
-            <>
-              <Icon name="alert" size={18} />
-              {error}
-            </>
-          )}
-        </p>
-        <button
-          type="button"
-          className={s.doorButton}
-          disabled={!password || busy}
-          onClick={() => void unlock()}
-        >
-          {busy ? "開いています…" : "開く"}
-        </button>
+        {showQuick ? (
+          <>
+            <p className={s.gateError} role="alert">
+              {error && (
+                <>
+                  <Icon name="alert" size={18} />
+                  {error}
+                </>
+              )}
+            </p>
+            <button
+              type="button"
+              className={s.doorButton}
+              disabled={busy}
+              autoFocus={canAutoFocus}
+              onClick={() => void unlock(() => session.unlockQuick())}
+            >
+              {busy ? "開いています…" : `${quickName} で開く`}
+            </button>
+            <button
+              type="button"
+              className={s.ghost}
+              disabled={busy}
+              onClick={() => {
+                setWantsMaster(true);
+                setError(null);
+              }}
+            >
+              マスターパスワードで開く
+            </button>
+          </>
+        ) : (
+          <>
+            {reason && <p className={s.notice}>{reason}</p>}
+            <PasswordInput
+              ref={input}
+              label="マスターパスワード"
+              value={password}
+              onChange={(v) => {
+                setPassword(v);
+                setError(null);
+              }}
+              onEnter={withPassword}
+              disabled={busy}
+              invalid={!!error && password !== ""}
+              describedBy="unlock-error"
+              autoFocus={canAutoFocus || wantsMaster}
+            />
+            <p id="unlock-error" className={s.gateError} role="alert">
+              {error && (
+                <>
+                  <Icon name="alert" size={18} />
+                  {error}
+                </>
+              )}
+            </p>
+            <button
+              type="button"
+              className={s.doorButton}
+              disabled={!password || busy}
+              onClick={withPassword}
+            >
+              {busy ? "開いています…" : "開く"}
+            </button>
+            {quickReady && (
+              <button
+                type="button"
+                className={s.ghost}
+                disabled={busy}
+                onClick={() => {
+                  setWantsMaster(false);
+                  setPassword("");
+                  setError(null);
+                }}
+              >
+                {quickName} で開く
+              </button>
+            )}
+          </>
+        )}
       </div>
     </main>
   );

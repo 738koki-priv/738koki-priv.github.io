@@ -6,10 +6,13 @@ import * as kdbxweb from "kdbxweb";
 import { VaultError } from "../errors";
 import { runArgon2 } from "./argon2";
 
-/** 新規作成時の Argon2 パラメータ。iPhone 実機の計測結果を見て引き上げる（仕様3節）。 */
-export const KDF_DEFAULT = { memoryMiB: 64, iterations: 3, parallelism: 2 } as const;
-/** 仕様の下限。これより弱いファイルを取り込んだときは KDF_DEFAULT に引き上げる。 */
-export const KDF_MINIMUM = { memoryMiB: 64, iterations: 2 } as const;
+/**
+ * 標準の Argon2 パラメータ。iPhone 実機で、以前の標準（64 MiB・3回）が 0.11 秒だったため、
+ * 計算量を4倍にしてある（docs/decisions.md D-02）。値を変えると、既存の保管庫は次の解錠時に移行する。
+ */
+export const KDF_DEFAULT = { memoryMiB: 128, iterations: 6, parallelism: 2 } as const;
+/** 仕様の下限。 */
+const KDF_MINIMUM = { memoryMiB: 64, iterations: 2 } as const;
 /** 取り込むファイルが要求できるメモリの上限。巨大な値でタブを落とされないようにする。 */
 const KDF_MAX_MEMORY_MIB = 1024;
 
@@ -60,7 +63,7 @@ xmlUtils.getTags = (node: Node): string[] =>
 
 /** XML に書けない文字。1文字でも混ざると、保存したファイルが二度と開けなくなる。 */
 export function stripIllegalXmlChars(s: string): string {
-  return s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F￾￿]/g, "").toWellFormed();
+  return s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, "").toWellFormed();
 }
 
 export interface KdfInfo {
@@ -97,20 +100,21 @@ export function applyDefaultKdf(db: kdbxweb.Kdbx): void {
   p.set("P", ValueType.UInt32, KDF_DEFAULT.parallelism);
 }
 
-/** 形式が古い、または鍵導出が下限より弱いファイルを引き上げる。強い設定は変えない。 */
+/**
+ * 形式が古いか、鍵導出が標準より弱ければ、標準に引き上げる。
+ * 強さは「メモリ×反復」で比べる。標準以上に強い設定は変えない。
+ */
 export function upgradeIfWeak(db: kdbxweb.Kdbx): boolean {
   const oldFormat = db.versionMajor < 4;
   if (oldFormat) db.upgrade();
-  const kdf = readKdf(db);
+  const { name, memoryMiB = 0, iterations = 0 } = readKdf(db);
   const weak =
-    !kdf.name.startsWith("Argon2") ||
-    (kdf.memoryMiB ?? 0) < KDF_MINIMUM.memoryMiB ||
-    (kdf.iterations ?? 0) < KDF_MINIMUM.iterations;
-  if (oldFormat || weak) {
-    applyDefaultKdf(db);
-    return true;
-  }
-  return false;
+    !name.startsWith("Argon2") ||
+    memoryMiB < KDF_MINIMUM.memoryMiB ||
+    iterations < KDF_MINIMUM.iterations ||
+    memoryMiB * iterations < KDF_DEFAULT.memoryMiB * KDF_DEFAULT.iterations;
+  if (oldFormat || weak) applyDefaultKdf(db);
+  return oldFormat || weak;
 }
 
 /** 既定のパラメータで1回導出し、かかった時間（ミリ秒）を返す。設定画面の計測用。 */

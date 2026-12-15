@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { credentialsFromPassword } from "../../src/core/unlock/master-password";
+import { credentialsFromHash, credentialsFromPassword } from "../../src/core/unlock/master-password";
 import { kdbxweb } from "../../src/core/vault/engine";
 import { ITEM_TYPES } from "../../src/core/vault/schema";
 import { matches } from "../../src/core/vault/search";
@@ -13,7 +13,7 @@ describe("ファイルの設定", () => {
   it("KDBX4・Argon2id・ごみ箱有効・履歴10件で作る", async () => {
     const v = await reopen(await newVault());
     expect(v.formatVersion).toBe("KDBX 4.0");
-    expect(v.kdf).toEqual({ name: "Argon2id", memoryMiB: 64, iterations: 3, parallelism: 2 });
+    expect(v.kdf).toEqual({ name: "Argon2id", memoryMiB: 128, iterations: 6, parallelism: 2 });
     expect(raw(v).meta.recycleBinEnabled).toBe(true);
     expect(raw(v).meta.historyMaxItems).toBe(10);
   });
@@ -44,17 +44,24 @@ describe("ファイルの設定", () => {
     expect(opened.adopt().upgraded).toBe(true);
     expect((await reopen(opened)).kdf.name).toBe("Argon2id");
 
-    const strong = await newVault();
-    raw(strong).header.kdfParameters!.set("I", kdbxweb.VarDictionary.ValueType.UInt64, kdbxweb.Int64.from(5));
-    expect(strong.adopt().upgraded).toBe(false);
-    expect(strong.kdf.iterations).toBe(5);
+    const setKdf = (v: Vault, m: number, i: number) => {
+      const { ValueType } = kdbxweb.VarDictionary;
+      const p = raw(v).header.kdfParameters!;
+      p.set("M", ValueType.UInt64, kdbxweb.Int64.from(m * 1024 * 1024));
+      p.set("I", ValueType.UInt64, kdbxweb.Int64.from(i));
+    };
+    const v = await newVault();
+    setKdf(v, 64, 3); // M1 の標準
+    expect(v.adopt().upgraded).toBe(true);
+    expect(v.kdf).toMatchObject({ memoryMiB: 128, iterations: 6 });
+    setKdf(v, 64, 20); // KeePassXC でよくある設定。計算量は標準より多い
+    expect(v.adopt().upgraded).toBe(false);
+    expect(v.kdf).toMatchObject({ memoryMiB: 64, iterations: 20 });
   });
 
-  it("パスワードのハッシュだけから資格情報を復元できる（M2 の前提）", async () => {
+  it("パスワードのハッシュだけから資格情報を復元できる", async () => {
     const hash = (await credentialsFromPassword(PASSWORD)).passwordHash!.getBinary();
-    const creds = new kdbxweb.Credentials(null);
-    await creds.ready;
-    creds.passwordHash = kdbxweb.ProtectedValue.fromBinary(hash.slice().buffer);
+    const creds = await credentialsFromHash(new Uint8Array(hash));
     await expect(Vault.open(await (await newVault()).toBytes(), creds)).resolves.toBeInstanceOf(Vault);
   });
 });

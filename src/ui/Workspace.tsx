@@ -9,7 +9,9 @@ import { EditPane, TypePicker } from "./EditPane";
 import { formatRecent } from "./format";
 import { Icon, type IconName } from "./Icon";
 import { ItemList } from "./ItemList";
+import { quickName } from "./device";
 import { nav, useView } from "./nav";
+import { QuickRegister } from "./QuickRegister";
 import { SettingsPane } from "./SettingsPane";
 import shared from "./shared.module.css";
 import s from "./Workspace.module.css";
@@ -237,6 +239,12 @@ export function Workspace({ snap }: { snap: SessionSnapshot }) {
             </label>
           </div>
         </header>
+        {snap.quickSupported && !snap.quick && !settings.quickPromptClosed && (
+          <section className={s.prompt} aria-labelledby="quick-prompt">
+            <h2 id="quick-prompt">次から {quickName} で開けるようにしますか</h2>
+            <QuickRegister onClose={() => updateSettings({ quickPromptClosed: true })} />
+          </section>
+        )}
         {visible.length > 0 ? (
           <ItemList items={visible} selectedId={selectedId} onOpen={openItem} />
         ) : (
