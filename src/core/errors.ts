@@ -6,7 +6,10 @@ export type VaultErrorCode =
   | "busy"
   | "no-vault"
   | "storage"
-  | "invalid-input";
+  | "invalid-input"
+  | "quick-cancelled"
+  | "quick-unsupported"
+  | "quick-broken";
 
 /** 画面に出す文言は code から決める。message に機密値を入れないこと。 */
 export class VaultError extends Error {

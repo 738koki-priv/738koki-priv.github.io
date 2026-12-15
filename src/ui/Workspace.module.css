@@ -125,6 +125,17 @@
   color: var(--ink);
   background: var(--surface);
 }
+.prompt {
+  display: grid;
+  gap: 8px;
+  margin: 4px 16px 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+}
+.prompt h2 {
+  font-size: 1rem;
+}
 .items {
   flex: 1;
   min-height: 0;

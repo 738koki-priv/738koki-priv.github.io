@@ -113,6 +113,13 @@ export class Vault {
     return bytes;
   }
 
+  /** クイック解錠で包むための、パスワードのハッシュの写し。受け取った側がゼロ埋めすること。 */
+  copyPasswordHash(): Uint8Array<ArrayBuffer> {
+    const hash = this.db.credentials.passwordHash;
+    if (!hash) throw new VaultError("no-vault");
+    return new Uint8Array(hash.getBinary());
+  }
+
   get kdf(): KdfInfo {
     return readKdf(this.db);
   }

@@ -1,7 +1,8 @@
 /**
- * IndexedDB への保存。ここに置いてよいのは、暗号化済みの保管庫と、機密でない設定だけ（仕様8節）。
+ * IndexedDB への保存。ここに置いてよいのは、暗号化済みの保管庫、クイック解錠用データ、機密でない設定だけ（仕様8節）。
  */
 import { VaultError } from "../errors";
+import type { QuickUnlockData } from "../unlock/quick-unlock";
 
 export interface StoredVault {
   bytes: ArrayBuffer;
@@ -15,6 +16,10 @@ export interface Settings {
   backgroundMinutes: 0 | 1 | 5;
   /** クリップボード消去までの秒数。0 は消去しない */
   clipboardSeconds: 10 | 30 | 60 | 0;
+  /** この日数ごとに、クイック解錠の代わりにマスターパスワードの入力を求める */
+  masterEveryDays: 7 | 30 | 90;
+  /** クイック解錠の案内を「あとで」で閉じた */
+  quickPromptClosed: boolean;
   theme: "system" | "light" | "dark";
   sort: "name" | "modified";
 }
@@ -23,6 +28,8 @@ export const DEFAULT_SETTINGS: Settings = {
   idleMinutes: 5,
   backgroundMinutes: 1,
   clipboardSeconds: 30,
+  masterEveryDays: 30,
+  quickPromptClosed: false,
   theme: "system",
   sort: "name",
 };
@@ -66,6 +73,9 @@ async function run<T>(mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRe
 export const store = {
   loadVault: () => run<StoredVault | undefined>("readonly", (s) => s.get("vault")),
   saveVault: (v: StoredVault) => run("readwrite", (s) => s.put(v, "vault")),
+  loadQuick: () => run<QuickUnlockData | undefined>("readonly", (s) => s.get("quick-unlock")),
+  saveQuick: (v: QuickUnlockData) => run("readwrite", (s) => s.put(v, "quick-unlock")),
+  deleteQuick: () => run("readwrite", (s) => s.delete("quick-unlock")),
   async loadSettings(): Promise<Settings> {
     const saved = await run<Partial<Settings> | undefined>("readonly", (s) => s.get("settings"));
     return { ...DEFAULT_SETTINGS, ...saved };

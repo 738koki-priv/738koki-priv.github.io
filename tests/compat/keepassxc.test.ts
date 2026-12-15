@@ -35,7 +35,7 @@ it("アプリが書いたファイルを KeePassXC で開き、全タイプの�
   }
   const file = join(dir, "app.kdbx");
   writeFileSync(file, Buffer.from(await v.toBytes()));
-  expect(cli(["db-info", file])).toContain("Argon2id (3 rounds, 65536 KB)");
+  expect(cli(["db-info", file])).toContain("Argon2id (6 rounds, 131072 KB)");
   for (const t of ITEM_TYPES) {
     for (const key of ["Title", "ItemType", "Tags", ...t.fields.map((f) => f.key)]) {
       const want = { Title: `t-${t.id}`, ItemType: t.id, Tags: "仕事,Favorite" }[key] ?? value(key);

@@ -24,6 +24,15 @@ export async function credentialsFromPassword(password: string): Promise<kdbxweb
   return credentials;
 }
 
+/** クイック解錠で取り出したハッシュから資格情報を作る。hash の所有権を渡すこと（中身は破棄される）。 */
+export async function credentialsFromHash(hash: Uint8Array<ArrayBuffer>): Promise<kdbxweb.Credentials> {
+  const credentials = new kdbxweb.Credentials(null);
+  await credentials.ready;
+  credentials.passwordHash = kdbxweb.ProtectedValue.fromBinary(hash.slice().buffer);
+  hash.fill(0);
+  return credentials;
+}
+
 export function wipe(value: kdbxweb.ProtectedValue | undefined): void {
   value?.value.fill(0);
   value?.salt.fill(0);
