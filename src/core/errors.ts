@@ -8,6 +8,9 @@ export type VaultErrorCode =
   | "storage"
   | "invalid-input"
   | "locked"
+  | "bad-table"
+  | "no-header"
+  | "no-rows"
   | "quick-cancelled"
   | "quick-unsupported"
   | "quick-broken";

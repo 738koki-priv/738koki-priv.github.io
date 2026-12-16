@@ -1,3 +1,4 @@
+import { toOtpauth } from "../totp/totp";
 import { knownField, typeDef, type ItemType } from "./schema";
 import type { ItemDraft } from "./vault";
 
@@ -22,13 +23,25 @@ export function convertDraft(draft: ItemDraft, type: ItemType): ItemDraft {
   return { ...draft, type, values, extras };
 }
 
+/** 保存する形にそろえる。ワンタイムパスワードの秘密鍵は otpauth:// URI にする。 */
+export function finishDraft(draft: ItemDraft): ItemDraft {
+  const otp = draft.values["otp"]?.trim();
+  if (!otp) return draft;
+  const uri = toOtpauth(otp, draft.title, draft.values["UserName"] ?? "");
+  return uri ? { ...draft, values: { ...draft.values, otp: uri } } : draft;
+}
+
 /** 保存前の検査。問題がなければ null、あれば画面に出す文言を返す。 */
 export function validateDraft(draft: ItemDraft): { field: string; message: string } | null {
   const def = typeDef(draft.type);
   if (!draft.title.trim()) return { field: "Title", message: `${def.titleLabel}を入力してください` };
   const otp = draft.values["otp"]?.trim();
-  if (otp && def.id === "login" && !/^otpauth:\/\//i.test(otp)) {
-    return { field: "otp", message: "otpauth:// で始まる URI を貼り付けてください" };
+  // 読めない otpauth:// は、ほかのアプリが書いた設定かもしれないので、そのまま残す
+  if (otp && def.id === "login" && !/^otpauth:/i.test(otp) && !toOtpauth(otp, "", "")) {
+    return {
+      field: "otp",
+      message: "otpauth:// で始まる URI か、英字と 2〜7 の数字でできた秘密鍵を入れてください",
+    };
   }
   const used = new Set<string>(["Title", "ItemType", ...def.fields.map((f) => f.key)]);
   for (const [i, e] of draft.extras.entries()) {

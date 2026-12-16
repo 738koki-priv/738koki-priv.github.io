@@ -2,6 +2,7 @@
  * IndexedDB への保存。ここに置いてよいのは、暗号化済みの保管庫、クイック解錠用データ、機密でない設定だけ（仕様8節）。
  */
 import { VaultError } from "../errors";
+import { DEFAULT_GENERATOR, type GeneratorOptions } from "../generator/generator";
 import type { QuickUnlockData } from "../unlock/quick-unlock";
 
 export interface StoredVault {
@@ -40,6 +41,8 @@ export interface Settings {
   masterEveryDays: 7 | 30 | 90;
   /** クイック解錠の案内を「あとで」で閉じた */
   quickPromptClosed: boolean;
+  /** パスワード生成で前回選んだ条件 */
+  generator: GeneratorOptions;
   theme: "system" | "light" | "dark";
   sort: "name" | "modified";
 }
@@ -50,6 +53,7 @@ export const DEFAULT_SETTINGS: Settings = {
   clipboardSeconds: 30,
   masterEveryDays: 30,
   quickPromptClosed: false,
+  generator: DEFAULT_GENERATOR,
   theme: "system",
   sort: "name",
 };

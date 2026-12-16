@@ -9,6 +9,10 @@ export type View =
   | { view: "list" }
   | { view: "detail"; id: string }
   | { view: "edit"; id: string | null; type?: ItemType }
+  | { view: "history"; id: string }
+  | { view: "generator" }
+  | { view: "trash" }
+  | { view: "import" }
   | { view: "settings" };
 
 const LIST: View = { view: "list" };

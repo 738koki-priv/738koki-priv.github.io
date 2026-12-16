@@ -9,6 +9,7 @@ import {
   upgradeIfWeak,
   type KdfInfo,
 } from "./engine";
+import { convertDraft } from "./draft";
 import {
   FAVORITE_TAG,
   ITEM_TYPE,
@@ -35,6 +36,7 @@ export interface ItemSummary {
   type: ItemType;
   title: string;
   userName: string;
+  url: string;
   tags: string[];
   favorite: boolean;
   modified: number;
@@ -58,6 +60,21 @@ export interface ItemDetail extends ItemSummary {
   groupPath: string;
   attachments: string[];
   created: number;
+  historyCount: number;
+}
+
+export interface TrashedItem extends ItemSummary {
+  trashedAt: number;
+}
+
+/** 以前の版。at（更新日時）で見分ける。同期で並びが変わっても同じ版を指せるようにするため */
+export interface HistoryVersion {
+  at: number;
+  title: string;
+  tags: string[];
+  fields: FieldView[];
+  /** 1つ新しい版で値が変わった項目 */
+  changed: string[];
 }
 
 export interface ExtraDraft {
@@ -174,7 +191,45 @@ export class Vault {
       groupPath: groupPath(entry.parentGroup),
       attachments: [...entry.binaries.keys()],
       created: entry.times.creationTime?.getTime() ?? 0,
+      historyCount: entry.history.length,
     };
+  }
+
+  /** ごみ箱の中身。新しく消した順。 */
+  trash(): TrashedItem[] {
+    return [...this.db.getDefaultGroup().allEntries()]
+      .filter((e) => this.inRecycleBin(e))
+      .map((e) => ({ ...summarize(e), trashedAt: e.locationChanged }))
+      .sort((a, b) => b.trashedAt - a.trashedAt);
+  }
+
+  /** 以前の版。新しい順。 */
+  history(id: string): HistoryVersion[] {
+    const entry = this.find(id);
+    if (!entry) return [];
+    const versions = [...entry.history].sort((a, b) => b.lastModTime - a.lastModTime);
+    return versions.map((v, i) => {
+      const newer = versions[i - 1] ?? entry;
+      const def = typeDef(text(v.fields.get(ITEM_TYPE)));
+      const keys = [...def.fields.map((f) => f.key), ...extraKeys(v)];
+      const all = new Set([TITLE, ...keys, ...newer.fields.keys()]);
+      all.delete(ITEM_TYPE);
+      return {
+        at: v.lastModTime,
+        title: text(v.fields.get(TITLE)),
+        tags: v.tags.filter((t) => t !== FAVORITE_TAG),
+        fields: keys
+          .filter((key) => text(v.fields.get(key)) !== "")
+          .map((key) => viewField(v, key, def.fields.find((f) => f.key === key) ?? knownField(key))),
+        changed: [...all]
+          .filter((key) => text(v.fields.get(key)) !== text(newer.fields.get(key)))
+          .map((key) => (key === TITLE ? "名前" : (knownField(key)?.label ?? key))),
+      };
+    });
+  }
+
+  readHistoryField(id: string, at: number, key: string): string {
+    return text(this.version(id, at)?.fields.get(key));
   }
 
   /** 1つのフィールドの値を平文で返す。戻り値を state などに長く持たないこと。 */
@@ -248,6 +303,27 @@ export class Vault {
     return entry.uuid.id;
   }
 
+  /** 取り込みによる上書き。draft にある値だけを差し替え、ほかの項目は残す。 */
+  overwrite(id: string, draft: ItemDraft): void {
+    const old = this.draft(id);
+    if (!old) throw new VaultError("invalid-input", "item not found");
+    const next = convertDraft(old, draft.type);
+    const added = new Map(draft.extras.map((e) => [e.key, e]));
+    this.save(id, {
+      ...next,
+      tags: [...new Set([...next.tags, ...draft.tags])],
+      values: { ...next.values, ...draft.values },
+      extras: [
+        ...next.extras.map((e) => {
+          const replacement = added.get(e.key);
+          added.delete(e.key);
+          return replacement ?? e;
+        }),
+        ...added.values(),
+      ],
+    });
+  }
+
   setFavorite(id: string, favorite: boolean): void {
     const entry = this.find(id);
     if (!entry) return;
@@ -270,6 +346,19 @@ export class Vault {
     return uuid.id;
   }
 
+  /** 以前の版の内容に戻す。いまの内容は履歴に残る。添付とグループは変えない。 */
+  revert(id: string, at: number): void {
+    const entry = this.find(id);
+    const version = this.version(id, at);
+    if (!entry || !version) return;
+    const source = new kdbxweb.KdbxEntry();
+    source.copyFrom(version); // 保護フィールドも別の実体にする
+    this.remember(entry);
+    entry.fields = source.fields;
+    entry.tags = source.tags;
+    touch(entry);
+  }
+
   /** ごみ箱へ移す。 */
   remove(id: string): void {
     const entry = this.find(id);
@@ -289,6 +378,16 @@ export class Vault {
     const moved = entry.times.locationChanged;
     this.db.move(entry, target);
     touchLocation(entry, moved);
+  }
+
+  /** ごみ箱の項目を完全に消す。id を省くと、ごみ箱を空にする。元に戻せない。 */
+  purge(id?: string): void {
+    const entries = [...this.db.getDefaultGroup().allEntries()];
+    for (const entry of entries) {
+      if (this.inRecycleBin(entry) && (id === undefined || entry.uuid.id === id)) this.db.move(entry, null);
+    }
+    const bin = this.db.meta.recycleBinUuid && this.db.getGroup(this.db.meta.recycleBinUuid);
+    if (id === undefined && bin) for (const group of [...bin.groups]) this.db.move(group, null);
   }
 
   /* ---------- 統合 ---------- */
@@ -340,6 +439,17 @@ export class Vault {
     }
   }
 
+  /** マスターパスワードを変えた日時。どちらの端末のパスワードを残すかを決めるのに使う */
+  get passwordChangedAt(): number {
+    return this.db.meta.keyChanged?.getTime() ?? 0;
+  }
+
+  /** マスターパスワードを変える。次の保存から、新しいものが要る。 */
+  changePassword(credentials: kdbxweb.Credentials): void {
+    this.setCredentials(credentials);
+    this.db.meta.keyChanged = nextTime(this.db.meta.keyChanged);
+  }
+
   /** 資格情報を差し替える。次の保存から、新しいマスターパスワードで暗号化される。 */
   setCredentials(credentials: kdbxweb.Credentials): void {
     wipe(this.db.credentials.passwordHash);
@@ -365,6 +475,10 @@ export class Vault {
   private find(id: string): Entry | null {
     for (const entry of this.db.getDefaultGroup().allEntries()) if (entry.uuid.id === id) return entry;
     return null;
+  }
+
+  private version(id: string, at: number): Entry | undefined {
+    return this.find(id)?.history.find((h) => h.lastModTime === at);
   }
 
   private remember(entry: Entry): void {
@@ -410,6 +524,7 @@ function summarize(entry: Entry): ItemSummary {
     type: typeDef(field(ITEM_TYPE)).id,
     title: field(TITLE),
     userName: field("UserName"),
+    url: field("URL"),
     tags,
     favorite: entry.tags.includes(FAVORITE_TAG),
     modified: entry.times.lastModTime?.getTime() ?? 0,

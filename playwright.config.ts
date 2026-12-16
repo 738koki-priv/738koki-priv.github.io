@@ -10,6 +10,8 @@ export default defineConfig({
   reporter: "list",
   use: {
     baseURL: "http://localhost:4173",
+    // Service Worker が通信を代わりに受けると、模擬の応答に差し替えられない。pwa.spec.ts だけで有効にする
+    serviceWorkers: "block",
     locale: "ja-JP",
     timezoneId: "Asia/Tokyo",
     permissions: ["clipboard-read", "clipboard-write"],

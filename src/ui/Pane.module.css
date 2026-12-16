@@ -326,3 +326,158 @@ section + .tags {
     padding-inline: 32px;
   }
 }
+
+/* ---- ワンタイムパスワード ---- */
+.totp {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: var(--mono);
+  font-size: 1.625rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.totpLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.totpLeft[data-soon] {
+  color: var(--danger);
+  font-weight: 600;
+}
+.totpLeft progress {
+  width: 96px;
+  height: 4px;
+  accent-color: currentColor;
+}
+
+/* ---- 生成 ---- */
+.generator {
+  display: grid;
+  gap: 16px;
+}
+.generated {
+  min-height: 92px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--bg);
+}
+.slider {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 2ch;
+  align-items: center;
+  gap: 14px;
+  min-height: 44px;
+}
+.slider input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.slider output {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+.checkGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+}
+
+/* ---- ごみ箱・履歴・取り込み・写し ---- */
+.trash li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 64px;
+  border-top: 1px solid var(--line);
+}
+.trash li > div {
+  flex: 1;
+  min-width: 0;
+}
+.trash strong,
+.preview strong,
+.versionHead strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.trash small,
+.preview small,
+.versionHead small {
+  display: block;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.emptyTrash {
+  margin-top: 20px;
+}
+.historyLink {
+  margin: 8px 0 0 -12px;
+}
+.versions li {
+  border-top: 1px solid var(--line);
+}
+.versionHead {
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+}
+.versionBody {
+  padding: 0 0 20px 14px;
+  border-inline-start: 3px solid var(--accent-soft);
+}
+.versionBody > button {
+  margin-top: 12px;
+}
+.preview {
+  display: grid;
+  gap: 8px;
+}
+.columns {
+  display: grid;
+  gap: 6px;
+  font-size: 0.9375rem;
+}
+.columns div {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+}
+.columns dt {
+  font-weight: 600;
+}
+.columns dd {
+  color: var(--muted);
+}
+.warning {
+  display: flex;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--danger);
+  border-radius: 12px;
+}
+.warning svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--danger);
+}
+.wide {
+  width: 100%;
+}
+.snapshots li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  border-top: 1px solid var(--line);
+}

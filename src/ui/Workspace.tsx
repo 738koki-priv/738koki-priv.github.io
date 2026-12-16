@@ -9,7 +9,11 @@ import { EditPane, TypePicker } from "./EditPane";
 import { Icon, type IconName } from "./Icon";
 import { ItemList } from "./ItemList";
 import { quickName } from "./device";
-import { nav, useView } from "./nav";
+import { nav, useView, type View } from "./nav";
+import { GeneratorPane } from "./Generator";
+import { HistoryPane } from "./HistoryPane";
+import { ImportPane } from "./ImportPane";
+import { TrashPane } from "./TrashPane";
 import { QuickRegister } from "./QuickRegister";
 import { DriveAsk } from "./DriveAsk";
 import { useSync } from "./services";
@@ -82,17 +86,17 @@ export function Workspace({ snap }: { snap: SessionSnapshot }) {
 
   const select = (next: Filter) => {
     setFilter(next);
-    if (view.view === "settings") void nav.leaveTo(nav.back);
+    if (!["list", "detail", "edit"].includes(view.view))
+      void nav.leaveTo(() => nav.replace({ view: "list" }));
   };
   const openItem = (id: string) =>
     void nav.leaveTo(() => {
       if (view.view === "detail" && view.id === id) return;
       (view.view === "list" ? nav.push : nav.replace)({ view: "detail", id });
     });
-  const goNew = () =>
-    void nav.leaveTo(() => (view.view === "list" ? nav.push : nav.replace)({ view: "edit", id: null }));
-  const goSettings = () =>
-    void nav.leaveTo(() => (view.view === "list" ? nav.push : nav.replace)({ view: "settings" }));
+  const go = (next: View) => void nav.leaveTo(() => (view.view === "list" ? nav.push : nav.replace)(next));
+  const goNew = () => go({ view: "edit", id: null });
+  const goSettings = () => go({ view: "settings" });
   const goList = () => {
     if (view.view !== "list") void nav.leaveTo(nav.back);
   };
@@ -124,7 +128,8 @@ export function Workspace({ snap }: { snap: SessionSnapshot }) {
     return () => window.removeEventListener("keydown", on);
   }, []);
 
-  const selectedId = view.view === "detail" || view.view === "edit" ? view.id : null;
+  const selectedId =
+    view.view === "detail" || view.view === "edit" || view.view === "history" ? view.id : null;
   const selectedGone = view.view === "detail" && !items.some((i) => i.id === view.id);
 
   return (
@@ -138,6 +143,23 @@ export function Workspace({ snap }: { snap: SessionSnapshot }) {
           <FilterGroup title="タグ" list={filters.tags} current={filter} onSelect={select} />
         )}
         <div className={s.sidebarEnd}>
+          {(
+            [
+              ["generator", "パスワードを作る", "generate"],
+              ["trash", "ごみ箱", "trash"],
+            ] as const
+          ).map(([name, label, icon]) => (
+            <button
+              key={name}
+              type="button"
+              className={s.sideRow}
+              aria-current={view.view === name || undefined}
+              onClick={() => go({ view: name })}
+            >
+              <Icon name={icon} />
+              <span>{label}</span>
+            </button>
+          ))}
           <button
             type="button"
             className={s.sideRow}
@@ -265,6 +287,9 @@ export function Workspace({ snap }: { snap: SessionSnapshot }) {
                   <Icon name="plus" size={18} />
                   最初の項目を追加
                 </button>
+                <button type="button" className={shared.quiet} onClick={() => go({ view: "import" })}>
+                  CSV や表から取り込む
+                </button>
               </>
             ) : (
               <>
@@ -302,6 +327,10 @@ export function Workspace({ snap }: { snap: SessionSnapshot }) {
             allTags={filters.tags.map((t) => t.label)}
           />
         )}
+        {view.view === "history" && <HistoryPane key={view.id} id={view.id} snap={snap} />}
+        {view.view === "generator" && <GeneratorPane />}
+        {view.view === "trash" && <TrashPane snap={snap} />}
+        {view.view === "import" && <ImportPane snap={snap} />}
         {view.view === "settings" && <SettingsPane snap={snap} />}
       </main>
 
@@ -309,6 +338,14 @@ export function Workspace({ snap }: { snap: SessionSnapshot }) {
         <button type="button" aria-current={view.view === "list" || undefined} onClick={goList}>
           <Icon name="list" size={22} />
           一覧
+        </button>
+        <button
+          type="button"
+          aria-current={view.view === "generator" || undefined}
+          onClick={() => go({ view: "generator" })}
+        >
+          <Icon name="generate" size={22} />
+          生成
         </button>
         <button type="button" className={s.bottomNew} onClick={goNew}>
           <Icon name="plus" size={24} />
