@@ -7,15 +7,23 @@ import { errorMessage } from "./messages";
 import { PasswordInput } from "./PasswordInput";
 import { SecretText } from "./SecretText";
 import { FilePicker } from "./FilePicker";
+import { SetupDrive } from "./SetupDrive";
+import { isDriveConfigured } from "../config";
 import s from "./Gate.module.css";
 
-type Step = "choose" | "password" | "paper" | "import";
+type Step = "choose" | "password" | "paper" | "import" | "drive";
 
 const isStandalone = window.matchMedia("(display-mode: standalone)").matches;
 
-export function SetupScreen() {
+interface Props {
+  /** 認可ページから戻ってきたところなら、Drive の保管庫を開く手順から始める */
+  resumeDrive: boolean;
+  notice: string | null;
+}
+
+export function SetupScreen({ resumeDrive, notice }: Props) {
   const { session, toast } = useApp();
-  const [step, setStep] = useState<Step>("choose");
+  const [step, setStep] = useState<Step>(resumeDrive ? "drive" : "choose");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -76,7 +84,7 @@ export function SetupScreen() {
         {step === "choose" && (
           <div className={s.steps}>
             <h1>保管庫を用意する</h1>
-            <p className={s.lead}>パスワードは暗号化して、この端末の中だけに保存します。</p>
+            <p className={s.lead}>パスワードは、この端末の中で暗号化して保存します。</p>
             {isIPhone && !isStandalone && (
               <p className={s.notice}>
                 先に共有メニューから「ホーム画面に追加」を選び、追加したアイコンから開いて設定してください。Safari
@@ -86,10 +94,19 @@ export function SetupScreen() {
             <button type="button" className={s.doorButton} onClick={() => go("password")}>
               新しく作る
             </button>
+            {isDriveConfigured() && (
+              <button type="button" className={s.ghost} onClick={() => go("drive")}>
+                Google Drive の保管庫を開く
+              </button>
+            )}
             <button type="button" className={s.ghost} onClick={() => go("import")}>
               .kdbx ファイルを開く
             </button>
           </div>
+        )}
+
+        {step === "drive" && (
+          <SetupDrive key={notice} notice={notice} onNew={() => go("password")} onBack={() => go("choose")} />
         )}
 
         {step === "password" && (

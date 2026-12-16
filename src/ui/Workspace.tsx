@@ -6,13 +6,15 @@ import type { ItemSummary } from "../core/vault/vault";
 import { useApp } from "./context";
 import { DetailPane } from "./DetailPane";
 import { EditPane, TypePicker } from "./EditPane";
-import { formatRecent } from "./format";
 import { Icon, type IconName } from "./Icon";
 import { ItemList } from "./ItemList";
 import { quickName } from "./device";
 import { nav, useView } from "./nav";
 import { QuickRegister } from "./QuickRegister";
+import { DriveAsk } from "./DriveAsk";
+import { useSync } from "./services";
 import { SettingsPane } from "./SettingsPane";
+import { SyncStatus } from "./SyncStatus";
 import shared from "./shared.module.css";
 import s from "./Workspace.module.css";
 
@@ -39,6 +41,7 @@ function accepts(f: Filter, item: ItemSummary): boolean {
 export function Workspace({ snap }: { snap: SessionSnapshot }) {
   const { session, settings, updateSettings } = useApp();
   const view = useView();
+  const { ask } = useSync();
   const [query, setQuery] = useState("");
   const [chosen, setFilter] = useState<Filter>(ALL);
   const search = useRef<HTMLInputElement>(null);
@@ -226,7 +229,7 @@ export function Workspace({ snap }: { snap: SessionSnapshot }) {
             ))}
           </div>
           <div className={s.listMeta}>
-            <SaveStatus snap={snap} onOpen={goSettings} />
+            <SyncStatus snap={snap} onOpen={goSettings} />
             <label className={s.sort}>
               <span className={s.srOnly}>並び順</span>
               <select
@@ -239,7 +242,12 @@ export function Workspace({ snap }: { snap: SessionSnapshot }) {
             </label>
           </div>
         </header>
-        {snap.quickSupported && !snap.quick && !settings.quickPromptClosed && (
+        {ask && view.view !== "settings" && (
+          <section className={s.prompt} aria-label="Google Drive との同期">
+            <DriveAsk key={ask.kind} ask={ask} />
+          </section>
+        )}
+        {!ask && snap.quickSupported && !snap.quick && !settings.quickPromptClosed && (
           <section className={s.prompt} aria-labelledby="quick-prompt">
             <h2 id="quick-prompt">次から {quickName} で開けるようにしますか</h2>
             <QuickRegister onClose={() => updateSettings({ quickPromptClosed: true })} />
@@ -345,23 +353,5 @@ function FilterGroup(p: {
         </button>
       ))}
     </div>
-  );
-}
-
-function SaveStatus({ snap, onOpen }: { snap: SessionSnapshot; onOpen: () => void }) {
-  const { session } = useApp();
-  if (snap.saveState === "error") {
-    return (
-      <button type="button" className={`${s.status} ${s.statusError}`} onClick={session.retrySave}>
-        <Icon name="alert" size={16} />
-        保存できていません。再試行
-      </button>
-    );
-  }
-  return (
-    <button type="button" className={s.status} onClick={onOpen}>
-      <Icon name={snap.saveState === "saving" ? "device" : "check"} size={16} />
-      {snap.saveState === "saving" ? "保存しています…" : `この端末に保存済み ${formatRecent(snap.savedAt)}`}
-    </button>
   );
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AutoLock } from "../core/session/autolock";
-import { Session } from "../core/session/session";
+import { OAuthError, type ReturnResult } from "../core/sync/oauth";
 import { DEFAULT_SETTINGS, store, type Settings } from "../core/storage/store";
 import { clearClipboard } from "./clipboard";
 import { AppProvider } from "./context";
@@ -8,18 +8,20 @@ import { Keyhole } from "./Icon";
 import { LockScreen } from "./LockScreen";
 import { errorMessage } from "./messages";
 import { nav } from "./nav";
+import { connectMessage, session, sync } from "./services";
 import { SetupScreen } from "./SetupScreen";
 import { Workspace } from "./Workspace";
 import s from "./Gate.module.css";
 
-const session = new Session();
 const MINUTE = 60_000;
 
-export function App() {
+export function App({ returned }: { returned: ReturnResult }) {
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [bootError, setBootError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
+  const [returnShown, setReturnShown] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const { phase } = snap;
 
   useEffect(() => {
@@ -27,8 +29,12 @@ export function App() {
       .loadSettings()
       .then(setSettings)
       .then(() => session.boot())
+      .then(() => {
+        if (returned.kind === "redirect") return sync.connect(returned.token);
+        if (returned.kind === "error") setNotice(connectMessage(new OAuthError(returned.code)));
+      })
       .catch((e: unknown) => setBootError(errorMessage(e)));
-  }, []);
+  }, [returned]);
 
   const updateSettings = useCallback((patch: Partial<Settings>) => {
     setSettings((prev) => {
@@ -68,6 +74,8 @@ export function App() {
     if (phase === "unlocked" && from !== "unlocked") {
       nav.reset();
       setOpening(true);
+      setReturnShown(true);
+      setNotice(null);
     }
   }, [phase]);
 
@@ -128,8 +136,17 @@ export function App() {
           )}
         </main>
       )}
-      {phase === "setup" && <SetupScreen />}
-      {phase === "locked" && <LockScreen />}
+      {phase === "setup" && <SetupScreen resumeDrive={returned.kind !== "none"} notice={notice} />}
+      {phase === "locked" && (
+        <LockScreen
+          notice={
+            notice ??
+            (returned.kind === "redirect" && !returnShown
+              ? "Google Drive につながりました。開くと同期します。"
+              : null)
+          }
+        />
+      )}
       {phase === "unlocked" && (
         <>
           <Workspace snap={snap} />

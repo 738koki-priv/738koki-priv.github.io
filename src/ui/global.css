@@ -88,6 +88,14 @@ button:disabled {
 :root[data-veiled] #root {
   visibility: hidden;
 }
+/* 認可用の別ウィンドウが自動で閉じなかったときの案内 */
+.popup-done {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 32px;
+  text-align: center;
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -9,7 +9,7 @@ import s from "./Gate.module.css";
 
 const canAutoFocus = window.matchMedia("(pointer: fine)").matches;
 
-export function LockScreen() {
+export function LockScreen({ notice }: { notice: string | null }) {
   const { session, settings } = useApp();
   const { quick, quickSupported, quickBlocked } = useSyncExternalStore(
     session.subscribe,
@@ -58,6 +58,7 @@ export function LockScreen() {
         <h1>ロック中</h1>
       </div>
       <div className={s.panel}>
+        {notice && <p className={s.notice}>{notice}</p>}
         {showQuick ? (
           <>
             <p className={s.gateError} role="alert">

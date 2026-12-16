@@ -1,6 +1,6 @@
 /** 保管庫の開閉と保存をまとめる。UI は snapshot を購読し、操作はこのクラスのメソッドで行う。 */
 import { VaultError } from "../errors";
-import { store, type StoredVault } from "../storage/store";
+import { store, type StoredVault, type SyncLink } from "../storage/store";
 import { checkMasterPassword, credentialsFromHash, credentialsFromPassword } from "../unlock/master-password";
 import { createPasskey, evaluatePrf, forgetPasskey, isPasskeyLikelySupported } from "../unlock/passkey";
 import { unwrapCredentials, wrapCredentials, type QuickUnlockData } from "../unlock/quick-unlock";
@@ -18,6 +18,8 @@ export interface SessionSnapshot {
   quick: { createdAt: number; masterAt: number } | null;
   /** 続けて失敗した回数が上限に達し、マスターパスワードが必要 */
   quickBlocked: boolean;
+  /** Drive の正本とつながっていれば、その状態 */
+  sync: { pending: boolean; syncedAt: number } | null;
 }
 
 const EMPTY: ItemSummary[] = [];
@@ -39,6 +41,7 @@ export class Session {
     quickSupported: false,
     quick: null,
     quickBlocked: false,
+    sync: null,
   };
   private readonly listeners = new Set<() => void>();
   private saving: Promise<void> | null = null;
@@ -49,6 +52,9 @@ export class Session {
   private quickFailures = 0;
   /** 最後にマスターパスワードを入力した日時 */
   private masterAt = 0;
+  private linkData: SyncLink | null = null;
+  /** 保存済みの保管庫の番号（StoredVault.rev） */
+  private rev = 0;
 
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
@@ -57,12 +63,16 @@ export class Session {
   getSnapshot = (): SessionSnapshot => this.snapshot;
 
   async boot(): Promise<void> {
-    const [saved, quick, quickSupported] = await Promise.all([
+    const [saved, quick, link, quickSupported] = await Promise.all([
       store.loadVault(),
       store.loadQuick(),
+      store.loadLink(),
       isPasskeyLikelySupported(),
     ]);
     this.setQuick(quick ?? null);
+    this.linkData = link ?? null;
+    this.rev = saved?.rev ?? 0;
+    this.publishSync();
     this.set({ quickSupported, phase: saved ? "locked" : "setup", savedAt: saved?.savedAt ?? 0 });
   }
 
@@ -85,7 +95,7 @@ export class Session {
       const saved = await store.loadVault();
       if (!saved) throw new VaultError("no-vault");
       const vault = await Vault.open(saved.bytes, await credentialsFromPassword(password));
-      this.open(vault, saved.savedAt);
+      this.open(vault, saved);
     });
     this.masterAt = Date.now();
     this.quickFailures = 0;
@@ -122,7 +132,7 @@ export class Session {
         }
         const hash = await unwrapCredentials(current, prf);
         const vault = await Vault.open(saved.bytes, await credentialsFromHash(hash));
-        this.open(vault, saved.savedAt);
+        this.open(vault, saved);
         this.masterAt = current.masterAt;
       });
       this.quickFailures = 0;
@@ -211,7 +221,9 @@ export class Session {
     const incoming = await Vault.open(bytes, await credentialsFromPassword(password));
     const { upgraded } = incoming.adopt();
     const replace = async () => {
-      await this.saving;
+      await this.settle();
+      // 復元した内容で Drive の正本を黙って上書きしないよう、つながりを切る。つなぎ直すときに選んでもらう
+      if (this.linkData) await this.setLink(null);
       const savedAt = await this.write(incoming);
       const old = this.vault;
       this.start(incoming, savedAt);
@@ -242,19 +254,23 @@ export class Session {
   }
 
   private async close(): Promise<void> {
-    const vault = this.vault;
-    if (!vault) return;
-    const release = this.releaseTab;
-    this.releaseTab = null;
-    if (this.dirty && !this.saving) this.persist();
-    const pending = this.saving;
-    this.vault = null;
+    if (!this.vault || this.snapshot.phase !== "unlocked") return;
     this.set({ phase: "locked", items: EMPTY });
     try {
-      await pending;
+      await this.settle();
     } finally {
-      vault.dispose();
-      release?.();
+      this.vault?.dispose();
+      this.vault = null;
+      this.releaseTab?.();
+      this.releaseTab = null;
+    }
+  }
+
+  /** 進行中と未保存の書き込みが終わるのを待つ。失敗が続くときは待ち続けない。 */
+  private async settle(): Promise<void> {
+    for (let i = 0; i < 3 && (this.saving || this.dirty); i++) {
+      if (!this.saving) this.persist();
+      await this.saving;
     }
   }
 
@@ -266,6 +282,9 @@ export class Session {
     this.vault = null;
     const quick = this.quickData;
     await store.clear();
+    this.linkData = null;
+    this.rev = 0;
+    this.publishSync();
     this.setQuick(null);
     if (quick) forgetPasskey(quick.credentialId);
     this.releaseTab?.();
@@ -275,9 +294,13 @@ export class Session {
 
   /* ---------- 項目 ---------- */
 
-  detail = (id: string): ItemDetail | null => this.vault?.detail(id) ?? null;
-  draft = (id: string): ItemDraft | null => this.vault?.draft(id) ?? null;
-  readField = (id: string, key: string): string => this.vault?.readField(id, key) ?? "";
+  /** ロックした後は、書き込みの完了を待っている間でも中身を渡さない。 */
+  private get opened(): Vault | null {
+    return this.snapshot.phase === "unlocked" ? this.vault : null;
+  }
+  detail = (id: string): ItemDetail | null => this.opened?.detail(id) ?? null;
+  draft = (id: string): ItemDraft | null => this.opened?.draft(id) ?? null;
+  readField = (id: string, key: string): string => this.opened?.readField(id, key) ?? "";
 
   saveItem = (id: string | null, draft: ItemDraft): string => this.change((v) => v.save(id, draft));
   setFavorite = (id: string, on: boolean): void => this.change((v) => v.setFavorite(id, on));
@@ -289,8 +312,7 @@ export class Session {
 
   /** 保存済みの暗号化ファイルをそのまま返す。未保存の変更があれば書き終わるのを待つ。 */
   async exportFile(): Promise<StoredVault> {
-    await this.saving;
-    if (this.dirty) throw new VaultError("storage");
+    await this.flush();
     const saved = await store.loadVault();
     if (!saved) throw new VaultError("no-vault");
     return saved;
@@ -303,45 +325,204 @@ export class Session {
   }
 
   private change<T>(fn: (v: Vault) => T): T {
-    if (!this.vault) throw new VaultError("no-vault");
-    const result = fn(this.vault);
+    const vault = this.opened;
+    if (!vault) throw new VaultError("no-vault");
+    const result = fn(vault);
     this.dirty = true;
-    this.set({ items: this.vault.list() });
+    this.publishItems();
     this.persist();
     return result;
   }
 
+  private publishItems(): void {
+    if (this.opened) this.set({ items: this.opened.list() });
+  }
+
   /** 保存は直列に行い、保存中に来た変更は次の1回にまとめる。 */
   private persist(): void {
-    const vault = this.vault;
-    if (!vault || this.saving) return;
+    if (!this.vault || this.saving || !this.dirty) return;
     this.set({ saveState: "saving" });
     this.saving = (async () => {
       try {
-        while (this.dirty) {
+        while (this.dirty && this.vault) {
           this.dirty = false;
-          this.set({ savedAt: await this.write(vault) });
+          this.set({ savedAt: await this.write(this.vault) });
         }
-        this.set({ saveState: "saved" });
       } catch {
         this.dirty = true; // 変更はメモリに残っている。再試行できる
-        this.set({ saveState: "error" });
-      } finally {
-        this.saving = null;
       }
+      this.saving = null;
+      this.publishSync();
+      this.set({ saveState: this.dirty ? "error" : "saved" });
     })();
   }
 
-  private async write(vault: Vault): Promise<number> {
+  private async write(vault: Vault, link?: SyncLink): Promise<number> {
+    const bytes = await vault.toBytes();
+    return this.commit(bytes, link);
+  }
+
+  private async commit(bytes: ArrayBuffer, link?: SyncLink): Promise<number> {
     const savedAt = Date.now();
-    await store.saveVault({ bytes: await vault.toBytes(), savedAt });
+    await store.saveVault({ bytes, savedAt, rev: this.rev + 1 }, link);
+    this.rev += 1;
+    if (link) this.linkData = link;
     return savedAt;
   }
 
+  /** 保存と重ならないように、保管庫の差し替えを行う。終わるまで persist は待つ。 */
+  private async exclusive(fn: () => Promise<void>): Promise<void> {
+    while (this.saving) await this.saving;
+    const work = fn();
+    this.saving = work.then(
+      () => {},
+      () => {},
+    );
+    this.set({ saveState: "saving" });
+    try {
+      await work;
+    } finally {
+      this.saving = null;
+      this.publishSync();
+      if (this.dirty) this.persist();
+      else this.set({ saveState: "saved" });
+    }
+  }
+
+  /* ---------- 同期（進行は SyncController が受け持つ） ---------- */
+
+  get link(): SyncLink | null {
+    return this.linkData;
+  }
+
+  async setLink(link: Omit<SyncLink, "syncedAt"> | null): Promise<void> {
+    const next = link && { ...link, syncedAt: Date.now() };
+    await store.saveLink(next);
+    this.linkData = next;
+    this.publishSync();
+  }
+
+  /** 未保存の変更をすべて書き終える。 */
+  async flush(): Promise<void> {
+    await this.settle();
+    if (this.dirty) throw new VaultError("storage");
+  }
+
+  /** まだ正本に送っていない内容があれば、その暗号化済みのバイト列を返す。 */
+  async unsynced(): Promise<StoredVault | null> {
+    await this.flush();
+    const saved = await store.loadVault();
+    return saved && saved.rev !== this.linkData?.syncedRev ? saved : null;
+  }
+
+  /**
+   * Drive の正本を手元に取り込む。
+   *  sync: 手元に未同期の変更がなければ正本に置き換え、あれば統合する
+   *  combine: 統合する / use-drive: 手元を捨てて正本を使う
+   */
+  async absorb(
+    bytes: ArrayBuffer,
+    how: "sync" | "combine" | "use-drive",
+    password: string | undefined,
+    from: { fileId: string; revision: string },
+  ): Promise<void> {
+    if (!this.opened) throw new VaultError("locked");
+    const credentials = await (password === undefined
+      ? credentialsFromHash(this.opened.copyPasswordHash())
+      : credentialsFromPassword(password));
+    const remote = await Vault.open(bytes, credentials);
+    const { upgraded } = remote.adopt();
+    let passwordChanged = false;
+    await this.exclusive(async () => {
+      const local = this.opened;
+      if (!local) {
+        remote.dispose();
+        throw new VaultError("locked");
+      }
+      const oldHash = local.copyPasswordHash();
+      const newHash = remote.copyPasswordHash();
+      passwordChanged = !sameBytes(oldHash.buffer, newHash.buffer);
+      oldHash.fill(0);
+      const changed = this.dirty || this.rev !== this.linkData?.syncedRev;
+      const now = Date.now();
+
+      if (how === "use-drive" || (how === "sync" && !changed)) {
+        if (how === "use-drive") {
+          await store.takeSnapshot();
+          this.dirty = false;
+        } else if (!local.sharesOrigin(remote)) {
+          await store.takeSnapshot(); // 正本が別の保管庫に置き換わっていた
+        }
+        const link = { ...from, syncedRev: this.rev + 1, syncedAt: now };
+        const savedAt = await this.commit(bytes, link); // 正本と同じバイト列を、そのまま置く
+        this.set({ savedAt });
+        if (!this.dirty) {
+          this.vault = remote;
+          local.dispose();
+          this.dirty = upgraded;
+          newHash.fill(0);
+          this.publishItems();
+          return;
+        }
+        // 書き込みの間に編集があった。手元に正本を統合する
+      } else {
+        await store.takeSnapshot();
+      }
+      if (local.sharesOrigin(remote)) {
+        local.setCredentials(await credentialsFromHash(newHash));
+        local.merge(remote);
+        remote.dispose();
+      } else {
+        // もとが別なら正本を土台にする。ほかの端末から見て、正本の項目が別物に変わらないようにするため
+        newHash.fill(0);
+        remote.merge(local);
+        this.vault = remote;
+        local.dispose();
+      }
+      this.publishItems();
+      this.dirty = false;
+      try {
+        // syncedRev を古いままにして、統合した結果が「未同期」になるようにする
+        const link = { ...from, syncedRev: -1, syncedAt: this.linkData?.syncedAt ?? now };
+        this.set({ savedAt: await this.write(this.vault ?? remote, link) });
+      } catch (e) {
+        this.dirty = true;
+        throw e;
+      }
+    });
+    if (password !== undefined) this.masterAt = Date.now();
+    // 包んであるのは前のマスターパスワードの資格情報なので、登録し直してもらう
+    if (passwordChanged && this.quickData) await this.dropQuick();
+  }
+
+  /** まだ保管庫のない端末に、Drive の正本を置いて開く。 */
+  async adoptFirst(
+    bytes: ArrayBuffer,
+    password: string,
+    from: { fileId: string; revision: string },
+  ): Promise<void> {
+    await this.withTab(async () => {
+      if (await store.loadVault()) throw new VaultError("busy");
+      const vault = await Vault.open(bytes, await credentialsFromPassword(password));
+      await this.commit(bytes, { ...from, syncedRev: this.rev + 1, syncedAt: Date.now() });
+      this.masterAt = Date.now();
+      this.open(vault, { bytes, savedAt: Date.now(), rev: this.rev });
+    });
+  }
+
+  private publishSync(): void {
+    const link = this.linkData;
+    this.set({
+      sync: link && { pending: this.dirty || this.rev !== link.syncedRev, syncedAt: link.syncedAt },
+    });
+  }
+
   /** 保存済みの保管庫を開く。鍵導出が標準より弱ければ、引き上げて保存し直す。 */
-  private open(vault: Vault, savedAt: number): void {
+  private open(vault: Vault, saved: StoredVault): void {
     const { upgraded } = vault.adopt();
-    this.start(vault, savedAt);
+    this.rev = saved.rev;
+    this.publishSync();
+    this.start(vault, saved.savedAt);
     if (upgraded) {
       this.dirty = true;
       this.persist();

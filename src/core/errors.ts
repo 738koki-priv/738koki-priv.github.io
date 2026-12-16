@@ -7,6 +7,7 @@ export type VaultErrorCode =
   | "no-vault"
   | "storage"
   | "invalid-input"
+  | "locked"
   | "quick-cancelled"
   | "quick-unsupported"
   | "quick-broken";

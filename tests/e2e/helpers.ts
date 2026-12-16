@@ -3,15 +3,18 @@ import { expect, test as base, type Page } from "@playwright/test";
 export const MASTER = "correct horse battery staple";
 
 /** 画面のエラーと CSP 違反が1つでもあれば失敗させる。 */
-export const test = base.extend<{ problems: string[] }>({
+export const test = base.extend<{ problems: string[]; google: boolean }>({
+  /** 模擬の Google への通信を許す */
+  google: [false, { option: true }],
   problems: [
-    async ({ page }, use) => {
+    async ({ page, google }, use) => {
       const problems: string[] = [];
       page.on("pageerror", (e) => problems.push(e.message));
       page.on("console", (m) => {
         if (m.type() === "error" || m.type() === "warning") problems.push(m.text());
       });
       page.on("request", (r) => {
+        if (google && /^https:\/\/(accounts\.google\.com|www\.googleapis\.com)\//.test(r.url())) return;
         if (!/^(http:\/\/localhost:4173|blob:|data:)/.test(r.url()))
           problems.push(`外部への通信: ${r.url()}`);
       });
@@ -46,7 +49,7 @@ export async function addItem(page: Page, type: string, values: Record<string, s
   await expect(page.locator("#item-title")).toBeVisible();
 }
 
-export const saved = (page: Page) => expect(page.getByText(/この端末に保存済み/)).toBeAttached();
+export const saved = (page: Page) => expect(page.getByText(/この端末のみに保存/)).toBeAttached();
 
 export async function unlock(page: Page, password = MASTER): Promise<void> {
   await page.getByLabel("マスターパスワード", { exact: true }).fill(password);

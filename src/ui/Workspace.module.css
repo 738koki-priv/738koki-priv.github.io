@@ -126,6 +126,9 @@
   background: var(--surface);
 }
 .prompt {
+  flex: none;
+  max-height: 60%;
+  overflow-y: auto;
   display: grid;
   gap: 8px;
   margin: 4px 16px 10px;

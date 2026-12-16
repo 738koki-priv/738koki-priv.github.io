@@ -51,15 +51,15 @@ describe("Session", () => {
   it("保存に失敗したら変更をメモリに残し、再試行で書き込む", async () => {
     const s = new Session();
     await s.create(PASSWORD);
-    const spy = vi.spyOn(store, "saveVault").mockRejectedValueOnce(new Error("quota"));
+    const spy = vi.spyOn(store, "saveVault").mockRejectedValue(new Error("quota"));
     s.saveItem(null, draft());
     await settled(s);
     expect(s.getSnapshot().saveState).toBe("error");
     await expect(s.exportFile()).rejects.toMatchObject({ code: "storage" });
+    spy.mockRestore();
     s.retrySave();
     await settled(s);
     expect(s.getSnapshot().saveState).toBe("saved");
-    spy.mockRestore();
     await s.lock();
   });
 
@@ -83,7 +83,7 @@ describe("Session", () => {
     const saved = await store.loadVault();
     const str = Buffer.from(saved!.bytes).toString("latin1");
     expect(str).not.toContain("PLAINTEXT");
-    expect(Object.keys(saved!)).toEqual(["bytes", "savedAt"]);
+    expect(Object.keys(saved!)).toEqual(["bytes", "savedAt", "rev"]);
   });
 });
 

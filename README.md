@@ -2,7 +2,7 @@
 
 1人で使うパスワード管理アプリ（PWA）です。データは KDBX4 形式で端末内に暗号化して保存し、KeePassXC でも開けます。
 
-いまは M2（クイック解錠）までを実装しています。Google Drive 同期は M3、パスワード生成・TOTP・インポートなどは M4 で加えます。
+いまは M3（Google Drive 同期）までを実装しています。パスワード生成・TOTP・インポートなどは M4 で加えます。
 
 ## 開発
 
@@ -40,6 +40,7 @@ Ubuntu では `sudo apt-get install keepassxc` で `keepassxc-cli` が入りま�
 | ------------------ | ----------------------------------------------------------------------------------- |
 | `src/core/vault`   | kdbxweb のラッパー、鍵導出の設定、項目の読み書き、タイプ別の項目定義（`schema.ts`） |
 | `src/core/unlock`  | マスターパスワードによる解錠、パスキー（WebAuthn PRF）によるクイック解錠            |
+| `src/core/sync`    | Google の認可、Drive API、同期の進行                                                |
 | `src/core/session` | 保管庫の開閉、保存、自動ロック                                                      |
 | `src/core/storage` | IndexedDB                                                                           |
 | `src/ui`           | 画面                                                                                |

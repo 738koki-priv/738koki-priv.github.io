@@ -16,7 +16,6 @@ if (/(?:src|href)="(?:https?:)?\/\//i.test(html)) problems.push("外部のファ
 const ALLOWED_HOSTS = [
   "738koki-priv.github.io", // 自身の配信元（src/config.ts）
   "www.googleapis.com",
-  "oauth2.googleapis.com",
   "accounts.google.com",
   "www.w3.org", // SVG などの名前空間
   "react.dev", // React のエラー番号の説明
