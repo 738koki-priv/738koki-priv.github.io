@@ -1,16 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { typeDef } from "../core/vault/schema";
 import type { FieldView, ItemSummary } from "../core/vault/vault";
 import { useApp } from "./context";
-import { copyValue, formatDate, formatDateTime, safeUrl, showCardNumber } from "./format";
+import { FieldRow, TotpRow } from "./FieldRow";
+import { formatDate, formatDateTime } from "./format";
 import { Icon } from "./Icon";
 import { Avatar } from "./ItemList";
 import { nav } from "./nav";
-import { SecretText } from "./SecretText";
 import shared from "./shared.module.css";
 import s from "./Pane.module.css";
-
-const REVEAL_MS = 30_000;
 
 export function DetailPane({ id, items }: { id: string; items: ItemSummary[] }) {
   const { session, toast } = useApp();
@@ -30,6 +28,11 @@ export function DetailPane({ id, items }: { id: string; items: ItemSummary[] }) 
     const copy = session.duplicate(id);
     nav.replace({ view: "detail", id: copy });
     toast({ text: "複製しました" });
+  };
+
+  const row = (f: FieldView) => {
+    const Row = f.kind === "otp" ? TotpRow : FieldRow;
+    return <Row key={f.key} field={f} read={() => session.readField(id, f.key)} />;
   };
 
   return (
@@ -65,11 +68,7 @@ export function DetailPane({ id, items }: { id: string; items: ItemSummary[] }) 
         </div>
 
         {item.fields.length > 0 ? (
-          <dl className={s.fields}>
-            {item.fields.map((f) => (
-              <Field key={f.key} id={id} field={f} />
-            ))}
-          </dl>
+          <dl className={s.fields}>{item.fields.map(row)}</dl>
         ) : (
           item.extras.length === 0 && (
             <p className={s.note}>まだ何も入力されていません。「編集」から追加できます。</p>
@@ -79,11 +78,7 @@ export function DetailPane({ id, items }: { id: string; items: ItemSummary[] }) 
         {item.extras.length > 0 && (
           <section>
             <h2 className={s.sectionTitle}>その他の項目</h2>
-            <dl className={s.fields}>
-              {item.extras.map((f) => (
-                <Field key={f.key} id={id} field={f} />
-              ))}
-            </dl>
+            <dl className={s.fields}>{item.extras.map(row)}</dl>
           </section>
         )}
 
@@ -117,6 +112,16 @@ export function DetailPane({ id, items }: { id: string; items: ItemSummary[] }) 
             <dd>{formatDate(item.created)}</dd>
           </div>
         </dl>
+        {item.historyCount > 0 && (
+          <button
+            type="button"
+            className={`${shared.quiet} ${s.historyLink}`}
+            onClick={() => nav.push({ view: "history", id })}
+          >
+            <Icon name="history" size={18} />
+            履歴を見る（{item.historyCount}件）
+          </button>
+        )}
       </div>
 
       <footer className={s.actions}>
@@ -135,77 +140,5 @@ export function DetailPane({ id, items }: { id: string; items: ItemSummary[] }) 
         </button>
       </footer>
     </article>
-  );
-}
-
-function Field({ id, field }: { id: string; field: FieldView }) {
-  const { session, copy } = useApp();
-  const [revealed, setRevealed] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (revealed === null) return;
-    const t = setTimeout(() => setRevealed(null), REVEAL_MS);
-    return () => clearTimeout(t);
-  }, [revealed]);
-
-  const url = field.kind === "url" && field.value ? safeUrl(field.value) : null;
-  const read = () => session.readField(id, field.key);
-
-  return (
-    <div className={s.fieldRow}>
-      <dt>{field.label}</dt>
-      <dd className={field.multiline ? s.multiline : undefined}>
-        {field.protected ? (
-          revealed === null ? (
-            <span className={s.dots} aria-label="伏せ字">
-              ••••••••••
-            </span>
-          ) : field.multiline ? (
-            <pre>{revealed}</pre>
-          ) : (
-            <SecretText
-              value={field.kind === "cardNumber" ? copyValue("cardNumber", revealed) : revealed}
-              group={field.kind !== "otp"}
-            />
-          )
-        ) : field.kind === "cardNumber" ? (
-          showCardNumber(field.value ?? "")
-        ) : (
-          field.value
-        )}
-      </dd>
-      <div className={s.fieldActions}>
-        {field.protected && (
-          <button
-            type="button"
-            className={shared.iconButton}
-            aria-label={revealed === null ? `${field.label}を表示` : `${field.label}を隠す`}
-            onClick={() => setRevealed(revealed === null ? read() : null)}
-          >
-            <Icon name={revealed === null ? "eye" : "eyeOff"} />
-          </button>
-        )}
-        {url && (
-          <a
-            className={shared.iconButton}
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`${field.label}を開く`}
-          >
-            <Icon name="open" />
-          </a>
-        )}
-        <button
-          type="button"
-          data-copy
-          className={shared.iconButton}
-          aria-label={`${field.label}をコピー`}
-          onClick={() => copy(copyValue(field.kind, read()))}
-        >
-          <Icon name="copy" />
-        </button>
-      </div>
-    </div>
   );
 }

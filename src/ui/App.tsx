@@ -10,6 +10,7 @@ import { errorMessage } from "./messages";
 import { nav } from "./nav";
 import { connectMessage, session, sync } from "./services";
 import { SetupScreen } from "./SetupScreen";
+import { UpdateBanner } from "./UpdateBanner";
 import { Workspace } from "./Workspace";
 import s from "./Gate.module.css";
 
@@ -136,6 +137,7 @@ export function App({ returned }: { returned: ReturnResult }) {
           )}
         </main>
       )}
+      <UpdateBanner />
       {phase === "setup" && <SetupScreen resumeDrive={returned.kind !== "none"} notice={notice} />}
       {phase === "locked" && (
         <LockScreen

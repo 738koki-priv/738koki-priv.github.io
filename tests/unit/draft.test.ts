@@ -18,7 +18,7 @@ it("タイプを変えて戻すと、元の値に戻る", () => {
 it("保存前の検査", () => {
   expect(validateDraft(draft())).toBeNull();
   expect(validateDraft(draft({ title: " " }))?.field).toBe("Title");
-  expect(validateDraft(draft({ values: { otp: "JBSWY3DP" } }))?.field).toBe("otp");
+  expect(validateDraft(draft({ values: { otp: "よめない" } }))?.field).toBe("otp");
   const extra = (key: string) => ({ key, value: "", protected: false });
   expect(validateDraft(draft({ extras: [extra("a"), extra("a ")] }))?.field).toBe("extra-1");
   expect(validateDraft(draft({ extras: [extra("UserName")] }))?.field).toBe("extra-0");

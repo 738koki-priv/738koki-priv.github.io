@@ -13,6 +13,10 @@ import { errorMessage } from "./messages";
 import { nav } from "./nav";
 import { PasswordInput } from "./PasswordInput";
 import { QuickRegister } from "./QuickRegister";
+import { MasterChange } from "./MasterChange";
+import { PaneBar } from "./PaneBar";
+import { saveFile } from "./saveFile";
+import { Snapshots } from "./Snapshots";
 import shared from "./shared.module.css";
 import s from "./Pane.module.css";
 
@@ -26,7 +30,6 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
       const { bytes } = await session.exportFile();
       await saveFile(new File([bytes], backupName(), { type: "application/octet-stream" }));
     } catch (e) {
-      if (e instanceof DOMException && e.name === "AbortError") return; // 共有メニューを閉じただけ
       toast({ text: errorMessage(e), tone: "error" });
     }
   };
@@ -75,17 +78,7 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
 
   return (
     <div className={s.pane}>
-      <header className={s.bar}>
-        <button
-          type="button"
-          className={`${shared.iconButton} ${s.back}`}
-          aria-label="一覧に戻る"
-          onClick={nav.back}
-        >
-          <Icon name="back" size={24} />
-        </button>
-        <h1>設定</h1>
-      </header>
+      <PaneBar title="設定" />
       <div className={s.scroll}>
         {isDriveConfigured() && (
           <Section title="Google Drive との同期">
@@ -107,6 +100,23 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
             </button>
           </div>
           <Restore count={snap.items.length} linked={!!snap.sync} />
+        </Section>
+
+        <Section title="取り込みとごみ箱">
+          <div className={s.rowButtons}>
+            <button type="button" className={shared.button} onClick={() => nav.push({ view: "import" })}>
+              <Icon name="upload" size={18} />
+              CSV や表から取り込む
+            </button>
+            <button type="button" className={shared.button} onClick={() => nav.push({ view: "trash" })}>
+              <Icon name="trash" size={18} />
+              ごみ箱を開く
+            </button>
+          </div>
+        </Section>
+
+        <Section title="自動の写し">
+          <Snapshots snap={snap} />
         </Section>
 
         <Section title="ロック解除">
@@ -145,6 +155,7 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
               <QuickRegister />
             </>
           )}
+          <MasterChange linked={!!snap.sync} />
         </Section>
 
         <Section title="ロック">
@@ -381,19 +392,4 @@ function backupName(): string {
   const two = (n: number) => String(n).padStart(2, "0");
   const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}`;
   return config.vaultFileName.replace(/\.kdbx$/, `-${stamp}.kdbx`);
-}
-
-/** iPhone のホーム画面アプリではダウンロードが効かないことがあるため、共有メニューから保存してもらう。 */
-async function saveFile(file: File): Promise<void> {
-  const standaloneIOS = (navigator as { standalone?: boolean }).standalone === true;
-  if (standaloneIOS && navigator.canShare?.({ files: [file] })) {
-    await navigator.share({ files: [file] });
-    return;
-  }
-  const url = URL.createObjectURL(file);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = file.name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

@@ -241,7 +241,7 @@
 /* ---- 下部ナビゲーション ---- */
 .bottomNav {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: 1fr 1fr 1fr 1fr;
   align-items: center;
   padding: 6px 16px calc(6px + var(--safe-bottom));
   border-top: 1px solid var(--line);
@@ -262,6 +262,7 @@
   font-weight: 700;
 }
 .bottomNav .bottomNew {
+  justify-self: center;
   place-items: center;
   width: 56px;
   height: 48px;
@@ -277,10 +278,12 @@
     display: none;
   }
   .workspace[data-view="detail"] .bottomNav,
+  .workspace[data-view="history"] .bottomNav,
   .workspace[data-view="edit"] .bottomNav {
     display: none;
   }
   .workspace[data-view="detail"] .mainPane,
+  .workspace[data-view="history"] .mainPane,
   .workspace[data-view="edit"] .mainPane {
     animation: pane-in 180ms ease-out;
   }

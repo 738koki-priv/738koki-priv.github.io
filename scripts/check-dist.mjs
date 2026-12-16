@@ -13,12 +13,15 @@ if (/<script(?![^>]*\ssrc=)[^>]*>/i.test(html)) problems.push("インライン�
 if (/<style|\sstyle=|\son\w+=/i.test(html)) problems.push("インラインのスタイルまたはイベント属性がある");
 if (/(?:src|href)="(?:https?:)?\/\//i.test(html)) problems.push("外部のファイルを読み込んでいる");
 
+if (!/"\/index\.html","sha256-/.test(readFileSync("dist/sw.js", "utf8"))) problems.push("sw.js に一覧がない");
+
 const ALLOWED_HOSTS = [
   "738koki-priv.github.io", // 自身の配信元（src/config.ts）
   "www.googleapis.com",
   "accounts.google.com",
   "www.w3.org", // SVG などの名前空間
   "react.dev", // React のエラー番号の説明
+  "example.com", // 取り込みのひな形に書いてある例
   "www.npmjs.com", // hash-wasm のエラー文中の案内
 ];
 for (const file of files.filter((f) => /\.(js|css|html)$/.test(f))) {

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { convertDraft, emptyDraft, validateDraft } from "../core/vault/draft";
+import { convertDraft, emptyDraft, finishDraft, validateDraft } from "../core/vault/draft";
 import {
   ITEM_TYPES,
   isReservedKey,
@@ -10,6 +10,7 @@ import {
 } from "../core/vault/schema";
 import { cleanTag, type ExtraDraft, type ItemDraft } from "../core/vault/vault";
 import { useApp } from "./context";
+import { Generator } from "./Generator";
 import { Icon } from "./Icon";
 import { errorMessage } from "./messages";
 import { nav } from "./nav";
@@ -93,7 +94,7 @@ export function EditPane({ id, type, allTags }: Props) {
       return;
     }
     try {
-      const saved = session.saveItem(id, draft);
+      const saved = session.saveItem(id, finishDraft(draft));
       nav.setGuard(null);
       if (id === null) nav.replace({ view: "detail", id: saved });
       else nav.back();
@@ -205,6 +206,7 @@ interface InputProps {
 function Input({ def, value, error, onChange, autoFocus }: InputProps) {
   const id = useId();
   const [shown, setShown] = useState(false);
+  const [making, setMaking] = useState(false);
   const masked = !!def.protected && !shown;
   const common = {
     ...noAssist,
@@ -252,6 +254,28 @@ function Input({ def, value, error, onChange, autoFocus }: InputProps) {
           </button>
         )}
       </div>
+      {def.key === "Password" && (
+        <button
+          type="button"
+          className={`${shared.quiet} ${s.add}`}
+          aria-expanded={making}
+          onClick={() => setMaking(!making)}
+        >
+          <Icon name="generate" size={18} />
+          {making ? "生成を閉じる" : "パスワードを生成"}
+        </button>
+      )}
+      {making && (
+        <div className={s.extra}>
+          <Generator
+            onUse={(password) => {
+              onChange(password);
+              setShown(true);
+              setMaking(false);
+            }}
+          />
+        </div>
+      )}
       {def.suggestions && (
         <datalist id={`${id}-list`}>
           {def.suggestions.map((v) => (

@@ -272,6 +272,58 @@ describe("すでに保管庫のある端末をつなぐ", () => {
   });
 });
 
+describe("マスターパスワードの変更と同期", () => {
+  const NEXT = "a brand new master password";
+
+  it("変えた端末が送り、ほかの端末は新しいパスワードを尋ねる", async () => {
+    const [a, b] = await pair();
+    await a.session.changeMaster(PASSWORD, NEXT);
+    await a.settled();
+    b.session.saveItem(null, draft({ title: "B" }));
+    await vi.waitFor(() => expect(b.sync.getSnapshot().ask?.kind).toBe("password"), 20_000);
+    await b.sync.answerPassword(NEXT);
+    await b.settled();
+    await b.session.lock();
+    await b.session.unlock(NEXT);
+    await b.settled();
+    await a.sync.sync();
+    expect(a.titles()).toEqual(["B", "共通"]);
+  });
+
+  it("変えた直後に、前のパスワードの正本が届いても、新しいパスワードを残す", async () => {
+    const [a, b] = await pair();
+    drive.failures = [0, 0, 0];
+    await a.session.changeMaster(PASSWORD, NEXT);
+    await vi.waitFor(() => expect(a.sync.getSnapshot().error).toBe("retry"), 20_000);
+    b.session.saveItem(null, draft({ title: "B" }));
+    await b.settled();
+    await a.sync.sync();
+    await a.settled();
+    expect(a.sync.getSnapshot().ask).toBeNull();
+    expect(a.titles()).toEqual(["B", "共通"]);
+    await a.session.lock();
+    await expect(a.session.unlock(PASSWORD)).rejects.toMatchObject({ code: "wrong-password" });
+    await a.session.unlock(NEXT);
+  });
+
+  it("開き直した後なら前のパスワードを尋ね、それでも新しいパスワードを残す", async () => {
+    const [a, b] = await pair();
+    drive.failures = [0, 0, 0];
+    await a.session.changeMaster(PASSWORD, NEXT);
+    await vi.waitFor(() => expect(a.sync.getSnapshot().error).toBe("retry"), 20_000);
+    await a.session.lock();
+    b.session.saveItem(null, draft({ title: "B" }));
+    await b.settled();
+    await a.session.unlock(NEXT);
+    await vi.waitFor(() => expect(a.sync.getSnapshot().ask?.kind).toBe("password"), 20_000);
+    await a.sync.answerPassword(PASSWORD);
+    await a.settled();
+    expect(a.titles()).toEqual(["B", "共通"]);
+    await a.session.lock();
+    await a.session.unlock(NEXT);
+  });
+});
+
 describe("認可", () => {
   it("drive.file だけを要求する", () => {
     const p = new URL(authUrl("s", false)).searchParams;

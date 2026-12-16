@@ -19,6 +19,8 @@ export function SyncStatus({ snap, onOpen }: { snap: SessionSnapshot; onOpen: ()
   let bad = false;
   if (snap.saveState === "error") {
     [icon, text, action, bad] = ["alert", "保存できていません。再試行", session.retrySave, true];
+  } else if (!snap.sync && snap.saveState === "saving") {
+    [icon, text] = ["device", "保存しています…"];
   } else if (!snap.sync) {
     [icon, text] = ["device", `この端末のみに保存 ${formatRecent(snap.savedAt)}`];
   } else if (state.ask) {

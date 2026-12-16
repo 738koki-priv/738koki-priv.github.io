@@ -11,6 +11,7 @@ export const test = base.extend<{ problems: string[]; google: boolean }>({
       const problems: string[] = [];
       page.on("pageerror", (e) => problems.push(e.message));
       page.on("console", (m) => {
+        if (m.text() === "Service Worker registration blocked by Playwright") return;
         if (m.type() === "error" || m.type() === "warning") problems.push(m.text());
       });
       page.on("request", (r) => {

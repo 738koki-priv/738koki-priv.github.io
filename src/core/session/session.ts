@@ -1,11 +1,24 @@
 /** 保管庫の開閉と保存をまとめる。UI は snapshot を購読し、操作はこのクラスのメソッドで行う。 */
 import { VaultError } from "../errors";
 import { store, type StoredVault, type SyncLink } from "../storage/store";
-import { checkMasterPassword, credentialsFromHash, credentialsFromPassword } from "../unlock/master-password";
+import { duplicateFinder, importTag } from "../import/import";
+import {
+  checkMasterPassword,
+  credentialsFromHash,
+  credentialsFromPassword,
+  wipe,
+} from "../unlock/master-password";
 import { createPasskey, evaluatePrf, forgetPasskey, isPasskeyLikelySupported } from "../unlock/passkey";
 import { unwrapCredentials, wrapCredentials, type QuickUnlockData } from "../unlock/quick-unlock";
 import type { KdfInfo } from "../vault/engine";
-import { Vault, type ItemDetail, type ItemDraft, type ItemSummary } from "../vault/vault";
+import {
+  Vault,
+  type HistoryVersion,
+  type ItemDetail,
+  type ItemDraft,
+  type ItemSummary,
+  type TrashedItem,
+} from "../vault/vault";
 
 export interface SessionSnapshot {
   phase: "loading" | "setup" | "locked" | "unlocked";
@@ -53,6 +66,8 @@ export class Session {
   /** 最後にマスターパスワードを入力した日時 */
   private masterAt = 0;
   private linkData: SyncLink | null = null;
+  /** この端末でマスターパスワードを変える前のハッシュ。ロックすると消える */
+  private previousHash: Uint8Array<ArrayBuffer> | null = null;
   /** 保存済みの保管庫の番号（StoredVault.rev） */
   private rev = 0;
 
@@ -217,20 +232,23 @@ export class Session {
    * .kdbx を読み込み、この端末の保管庫にする（既存の保管庫は置き換わる）。
    * 開けることを確かめ、書き込みが終わるまで、いまの保管庫には触れない。
    */
-  async importFile(bytes: ArrayBuffer, password: string): Promise<{ upgraded: boolean; count: number }> {
-    const incoming = await Vault.open(bytes, await credentialsFromPassword(password));
+  async importFile(bytes: ArrayBuffer, password?: string): Promise<{ upgraded: boolean; count: number }> {
+    const incoming = await Vault.open(bytes, await this.credentialsFor(password));
     const { upgraded } = incoming.adopt();
     const replace = async () => {
       await this.settle();
       // 復元した内容で Drive の正本を黙って上書きしないよう、つながりを切る。つなぎ直すときに選んでもらう
       if (this.linkData) await this.setLink(null);
+      await store.takeSnapshot(); // 読み込み直しを、後から取り消せるようにする
       const savedAt = await this.write(incoming);
       const old = this.vault;
       this.start(incoming, savedAt);
       old?.dispose();
-      this.masterAt = Date.now();
-      // 包んであるのは前の保管庫の資格情報なので、登録し直してもらう
-      if (this.quickData) await this.dropQuick();
+      if (password !== undefined) {
+        this.masterAt = Date.now();
+        // 包んであるのは前の保管庫の資格情報なので、登録し直してもらう
+        if (this.quickData) await this.dropQuick();
+      }
     };
     try {
       if (this.vault) await replace();
@@ -261,6 +279,8 @@ export class Session {
     } finally {
       this.vault?.dispose();
       this.vault = null;
+      this.previousHash?.fill(0);
+      this.previousHash = null;
       this.releaseTab?.();
       this.releaseTab = null;
     }
@@ -302,11 +322,18 @@ export class Session {
   draft = (id: string): ItemDraft | null => this.opened?.draft(id) ?? null;
   readField = (id: string, key: string): string => this.opened?.readField(id, key) ?? "";
 
+  trash = (): TrashedItem[] => this.opened?.trash() ?? [];
+  history = (id: string): HistoryVersion[] => this.opened?.history(id) ?? [];
+  readHistoryField = (id: string, at: number, key: string): string =>
+    this.opened?.readHistoryField(id, at, key) ?? "";
+
   saveItem = (id: string | null, draft: ItemDraft): string => this.change((v) => v.save(id, draft));
   setFavorite = (id: string, on: boolean): void => this.change((v) => v.setFavorite(id, on));
   duplicate = (id: string): string => this.change((v) => v.duplicate(id));
   remove = (id: string): void => this.change((v) => v.remove(id));
   restore = (id: string): void => this.change((v) => v.restore(id));
+  revert = (id: string, at: number): void => this.change((v) => v.revert(id, at));
+  purge = (id?: string): void => this.change((v) => v.purge(id));
 
   /* ---------- 保存 ---------- */
 
@@ -427,10 +454,7 @@ export class Session {
     from: { fileId: string; revision: string },
   ): Promise<void> {
     if (!this.opened) throw new VaultError("locked");
-    const credentials = await (password === undefined
-      ? credentialsFromHash(this.opened.copyPasswordHash())
-      : credentialsFromPassword(password));
-    const remote = await Vault.open(bytes, credentials);
+    const remote = await this.openRemote(bytes, password);
     const { upgraded } = remote.adopt();
     let passwordChanged = false;
     await this.exclusive(async () => {
@@ -469,7 +493,11 @@ export class Session {
         await store.takeSnapshot();
       }
       if (local.sharesOrigin(remote)) {
-        local.setCredentials(await credentialsFromHash(newHash));
+        // パスワードが違うときは、後から変えたほうを残す
+        if (local.passwordChangedAt > remote.passwordChangedAt) {
+          passwordChanged = false;
+          newHash.fill(0);
+        } else local.setCredentials(await credentialsFromHash(newHash));
         local.merge(remote);
         remote.dispose();
       } else {
@@ -490,9 +518,105 @@ export class Session {
         throw e;
       }
     });
-    if (password !== undefined) this.masterAt = Date.now();
+    if (passwordChanged && password !== undefined) this.masterAt = Date.now();
     // 包んであるのは前のマスターパスワードの資格情報なので、登録し直してもらう
     if (passwordChanged && this.quickData) await this.dropQuick();
+  }
+
+  private credentialsFor(password: string | undefined) {
+    if (password !== undefined) return credentialsFromPassword(password);
+    if (!this.opened) throw new VaultError("locked");
+    return credentialsFromHash(this.opened.copyPasswordHash());
+  }
+
+  /** いまの資格情報で開く。この端末で変えた直後なら、正本はまだ前のパスワードなので、それも試す。 */
+  private async openRemote(bytes: ArrayBuffer, password: string | undefined): Promise<Vault> {
+    try {
+      return await Vault.open(bytes, await this.credentialsFor(password));
+    } catch (e) {
+      const previous = this.previousHash;
+      if (password !== undefined || !previous || !(e instanceof VaultError && e.code === "wrong-password"))
+        throw e;
+      return Vault.open(bytes, await credentialsFromHash(new Uint8Array(previous)));
+    }
+  }
+
+  /* ---------- マスターパスワードの変更 ---------- */
+
+  /**
+   * マスターパスワードを変える。終わったら、この端末のクイック解錠は登録し直しになる。
+   * ほかの端末では、次の同期で新しいパスワードを尋ねる。
+   */
+  async changeMaster(current: string, next: string): Promise<void> {
+    if (checkMasterPassword(next) === "too-short") throw new VaultError("invalid-input");
+    const [given, fresh] = await Promise.all([
+      credentialsFromPassword(current),
+      credentialsFromPassword(next),
+    ]);
+    await this.exclusive(async () => {
+      const vault = this.opened;
+      if (!vault) throw new VaultError("locked");
+      const hash = vault.copyPasswordHash();
+      const matches = sameBytes(hash.buffer, given.passwordHash!.getBinary().slice().buffer);
+      wipe(given.passwordHash);
+      if (!matches) {
+        hash.fill(0);
+        wipe(fresh.passwordHash);
+        throw new VaultError("wrong-password");
+      }
+      vault.changePassword(fresh);
+      this.previousHash?.fill(0);
+      this.previousHash = hash;
+      this.dirty = false;
+      try {
+        this.set({ savedAt: await this.write(vault) });
+      } catch (e) {
+        this.dirty = true; // パスワードはもう変わっている。保存は再試行できる
+        throw e;
+      }
+    });
+    this.masterAt = Date.now();
+    if (this.quickData) await this.dropQuick();
+  }
+
+  /* ---------- 取り込み ---------- */
+
+  /** まとめて登録する。直前の写しを取る。duplicates は、登録済みの項目と重なったときの扱い。 */
+  async importItems(
+    drafts: readonly ItemDraft[],
+    duplicates: "skip" | "both" | "overwrite",
+  ): Promise<{ added: number; updated: number; skipped: number }> {
+    await this.flush();
+    await store.takeSnapshot();
+    return this.change((vault) => {
+      const find = duplicateFinder(vault.list());
+      const tag = importTag();
+      const result = { added: 0, updated: 0, skipped: 0 };
+      for (const draft of drafts) {
+        const id = duplicates === "both" ? undefined : find(draft);
+        if (id === undefined) {
+          vault.save(null, { ...draft, tags: [...draft.tags, tag] });
+          result.added++;
+        } else if (duplicates === "skip") result.skipped++;
+        else {
+          vault.overwrite(id, { ...draft, tags: [...draft.tags, tag] });
+          result.updated++;
+        }
+      }
+      return result;
+    });
+  }
+
+  /* ---------- 写し ---------- */
+
+  listSnapshots = async (): Promise<{ takenAt: number; savedAt: number }[]> =>
+    (await store.loadSnapshots()).map(({ takenAt, savedAt }) => ({ takenAt, savedAt }));
+
+  /** 写しの内容に戻す。パスワードが今と違う写しは、password がないと wrong-password になる。 */
+  async restoreSnapshot(takenAt: number, password?: string): Promise<{ count: number }> {
+    const found = (await store.loadSnapshots()).find((s) => s.takenAt === takenAt);
+    if (!found) throw new VaultError("no-vault");
+    return this.importFile(found.bytes, password);
   }
 
   /** まだ保管庫のない端末に、Drive の正本を置いて開く。 */
