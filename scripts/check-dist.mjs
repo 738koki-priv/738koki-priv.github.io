@@ -20,6 +20,7 @@ const ALLOWED_HOSTS = [
   "www.googleapis.com",
   "accounts.google.com",
   "www.w3.org", // SVG などの名前空間
+  "github.com", // 設定画面から開く手引き
   "react.dev", // React のエラー番号の説明
   "example.com", // 取り込みのひな形に書いてある例
   "www.npmjs.com", // hash-wasm のエラー文中の案内

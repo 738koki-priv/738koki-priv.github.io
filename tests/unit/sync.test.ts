@@ -214,6 +214,14 @@ describe("失敗と復旧", () => {
     expect(drive.files.size).toBe(2);
   });
 
+  it("端末のデータを消したら、接続も捨てる", async () => {
+    const [a] = await pair();
+    await a.session.eraseDevice();
+    expect(a.sync.getSnapshot()).toMatchObject({ connected: false, ask: null });
+    expect(a.session.getSnapshot()).toMatchObject({ phase: "setup", sync: null });
+    expect(drive.files.size).toBe(1);
+  });
+
   it("バックアップを復元したら、正本を上書きせずにつながりを切る", async () => {
     const [a] = await pair();
     await a.session.importFile(await (await newVault()).toBytes(), PASSWORD);

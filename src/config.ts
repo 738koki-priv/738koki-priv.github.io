@@ -9,6 +9,7 @@ export const config = {
   googleRedirectUri: "https://738koki-priv.github.io/",
   driveScope: "https://www.googleapis.com/auth/drive.file",
   vaultFileName: "vault.kdbx",
+  guideUrl: "https://github.com/738koki-priv/738koki-priv.github.io/blob/main/docs/guide.md",
 } as const;
 
 /** クライアントID が未設定の間は、Drive 関連の UI を出さずローカルモードだけで動かす。 */

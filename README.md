@@ -2,7 +2,9 @@
 
 1人で使うパスワード管理アプリ（PWA）です。データは KDBX4 形式で端末内に暗号化して保存し、KeePassXC でも開けます。
 
-M4（パスワード生成、ワンタイムパスワード、取り込み、ごみ箱、履歴、オフライン動作）までを実装しています。残りは M5（仕上げと利用者向け手引き）です。
+仕様の M1〜M5 を実装しています。**本物のデータを入れる前に、セキュリティレビューを受けてください**（[対象と観点](docs/security-review.md)）。
+
+使い方は[利用者向けの手引き](docs/guide.md)にあります。
 
 ## 開発
 
@@ -36,7 +38,18 @@ Ubuntu では `sudo apt-get install keepassxc` で `keepassxc-cli` が入りま�
 
 ## オフライン動作と更新
 
-ビルドの最後に `scripts/build-sw.mjs` が、`dist/` の一覧とハッシュを入れた `sw.js` を作ります。利用者の端末では、新しい版は待機し、「更新する」を押したときだけ切り替わります。開発サーバーでは Service Worker を使いません。
+ビルドの最後に `scripts/build-sw.mjs` が、`dist/` の一覧とハッシュを入れた `sw.js` を作ります。利用者の端末では、新しい版を裏で用意し、「更新する」を押すまで前の版を表示します。開発サーバーでは Service Worker を使いません。
+
+## 依存の更新
+
+`npm outdated` で確かめ、公開から1週間以上たった版に上げます。理由は [docs/decisions.md](docs/decisions.md) の D-11 にあります。
+
+```sh
+npm install --save-exact --before=<1週間前の日付> <パッケージ名>
+npm audit
+```
+
+更新したら、すべてのテストを通してから配信します。GitHub Actions のアクションも、コミットハッシュで固定したまま上げます。
 
 ## コードの分け方
 
@@ -50,4 +63,9 @@ Ubuntu では `sudo apt-get install keepassxc` で `keepassxc-cli` が入りま�
 | `src/core/storage`                     | IndexedDB                                                                           |
 | `src/ui`                               | 画面                                                                                |
 
-仕様から外れた判断や補足した判断は [docs/decisions.md](docs/decisions.md) にあります。
+## 文書
+
+- [利用者向けの手引き](docs/guide.md)
+- [判断の記録](docs/decisions.md)：仕様から外れた点と、補った点
+- [セキュリティレビューの手引き](docs/security-review.md)
+- 実機の確認項目：`docs/checklist-m1.md` 〜 `checklist-m5.md`

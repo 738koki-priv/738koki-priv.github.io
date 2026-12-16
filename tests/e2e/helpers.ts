@@ -3,11 +3,13 @@ import { expect, test as base, type Page } from "@playwright/test";
 export const MASTER = "correct horse battery staple";
 
 /** 画面のエラーと CSP 違反が1つでもあれば失敗させる。 */
-export const test = base.extend<{ problems: string[]; google: boolean }>({
+export const test = base.extend<{ problems: string[]; google: boolean; strict: boolean }>({
   /** 模擬の Google への通信を許す */
   google: [false, { option: true }],
+  /** 画面のエラーを失敗とみなす。わざと違反を起こすテストでは外す */
+  strict: [true, { option: true }],
   problems: [
-    async ({ page, google }, use) => {
+    async ({ page, google, strict }, use) => {
       const problems: string[] = [];
       page.on("pageerror", (e) => problems.push(e.message));
       page.on("console", (m) => {
@@ -20,7 +22,7 @@ export const test = base.extend<{ problems: string[]; google: boolean }>({
           problems.push(`外部への通信: ${r.url()}`);
       });
       await use(problems);
-      expect(problems).toEqual([]);
+      if (strict) expect(problems).toEqual([]);
     },
     { auto: true },
   ],
