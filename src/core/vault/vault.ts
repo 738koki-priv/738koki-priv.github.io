@@ -3,11 +3,13 @@ import { VaultError } from "../errors";
 import { wipe } from "../unlock/master-password";
 import {
   applyDefaultKdf,
+  inspectHeader,
   kdbxweb,
   readKdf,
   stripIllegalXmlChars,
   upgradeIfWeak,
   type KdfInfo,
+  type VaultSource,
 } from "./engine";
 import { convertDraft } from "./draft";
 import {
@@ -29,6 +31,28 @@ type Group = kdbxweb.KdbxGroup;
 type FieldValue = kdbxweb.KdbxEntryField;
 
 export const HISTORY_MAX = 10;
+
+/**
+ * やめたマスターパスワードの目印（KDBX の Meta/CustomData）。キーの末尾がパスワードのハッシュの指紋。
+ * 保管庫の中にあるので、いまのパスワードを知らない相手には、読むことも書き換えることもできない。
+ */
+const RETIRED_PREFIX = "vaultApp.retiredKey.";
+const RETIRED_DOMAIN = new TextEncoder().encode("vault/retired-key/v1\0");
+/** 利用者が「この端末の保管庫を使う」で正本を置き換えた印。キーの末尾は乱数 */
+const RESET_PREFIX = "vaultApp.reset.";
+
+async function retiredKeyName(hash: Uint8Array): Promise<string> {
+  const input = new Uint8Array(RETIRED_DOMAIN.length + hash.length);
+  input.set(RETIRED_DOMAIN);
+  input.set(hash, RETIRED_DOMAIN.length);
+  const print = new Uint8Array(await kdbxweb.CryptoEngine.sha256(input.buffer));
+  input.fill(0);
+  const text = kdbxweb.ByteUtils.bytesToBase64(print)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  return RETIRED_PREFIX + text;
+}
 
 /** 一覧に出す情報。機密値は含まない。 */
 export interface ItemSummary {
@@ -127,9 +151,15 @@ export class Vault {
     return new Vault(db);
   }
 
-  static async open(bytes: ArrayBuffer, credentials: kdbxweb.Credentials): Promise<Vault> {
+  /** source は、ファイルの出どころ。出どころに応じて、鍵導出を始める前にヘッダーを確かめる。 */
+  static async open(
+    bytes: ArrayBuffer,
+    credentials: kdbxweb.Credentials,
+    source: VaultSource = "device",
+  ): Promise<Vault> {
     let db: kdbxweb.Kdbx;
     try {
+      inspectHeader(bytes, source);
       db = await kdbxweb.Kdbx.load(bytes, credentials);
     } catch (e) {
       wipe(credentials.passwordHash);
@@ -396,16 +426,21 @@ export class Vault {
    * ほかの端末で変わった保管庫を取り込む。どちらの変更も残す。
    * 同じ項目を両方で編集していたら、新しいほうを採り、古いほうは履歴に入れる。
    * もとが別々の保管庫なら、相手の項目を足す。
+   * 消した記録は、日時によらず編集より優先され、履歴も残らない。信用できない相手のものは ignoreDeletions で外す。
    */
-  merge(other: Vault): void {
+  merge(other: Vault, { ignoreDeletions = false } = {}): void {
     if (!this.sharesOrigin(other)) return this.include(other);
+    if (ignoreDeletions) other.db.deletedObjects = [];
     const root = this.db.getDefaultGroup();
     // ファイルから読んだ側は秒までしか持たない。手元も秒にそろえないと、同じ版が別物に見える
     for (const entry of root.allEntries()) for (const e of [entry, ...entry.history]) truncateTimes(e);
     const mine = new Map([...root.allEntries()].map((e) => [e.uuid.id, e]));
+    const moved = new Map([...mine].map(([id, e]) => [id, e.times.locationChanged]));
     for (const theirs of other.db.getDefaultGroup().allEntries()) {
       const entry = mine.get(theirs.uuid.id);
       if (!entry) continue;
+      const at = theirs.times.locationChanged;
+      if (at && at > (moved.get(theirs.uuid.id) ?? 0)) moved.set(theirs.uuid.id, at);
       // 同じ秒に別々の編集をすると、kdbxweb は相手の編集を捨てる。手元を1秒進めて、相手を履歴に残す
       if (entry.lastModTime === theirs.lastModTime && !sameContent(entry, theirs)) touchPast(entry);
     }
@@ -415,11 +450,85 @@ export class Vault {
     }
     this.db.merge(other.db); // 履歴の件数も、ここで上限にそろう
     this.db.removeLocalEditState();
+    // kdbxweb は、片方で移し（ごみ箱も含む）、もう片方で編集した項目の、移した日時を古いほうに戻すことがある。
+    // 戻すと、移したほうの端末から見て「自分の内容が欠けた正本」になる（covers）。新しいほうを残す
+    for (const entry of root.allEntries()) {
+      const at = moved.get(entry.uuid.id);
+      if (at) entry.times.locationChanged = at;
+    }
   }
 
   /** 同じ保管庫から分かれたものか */
   sharesOrigin(other: Vault): boolean {
     return this.db.getDefaultGroup().uuid.equals(other.db.getDefaultGroup().uuid);
+  }
+
+  /**
+   * other にある内容が、すべてこの保管庫にも入っているか。
+   * 入っていれば、other をこの保管庫で丸ごと置き換えても何も失わない。
+   * 項目とグループのほか、消した記録、やめたパスワードの記録、置き換えの印を比べる。履歴の差は見ない。
+   */
+  covers(other: Vault): boolean {
+    if (!this.sharesOrigin(other)) return false;
+    const second = (d: Date | undefined) => Math.floor((d?.getTime() ?? 0) / 1000);
+    const root = this.db.getDefaultGroup();
+    const deleted = new Set(this.db.deletedObjects.map((d) => d.uuid?.id));
+    const entries = new Map([...root.allEntries()].map((e) => [e.uuid.id, e]));
+    const groups = new Set([...root.allGroups()].map((g) => g.uuid.id));
+    for (const theirs of other.db.getDefaultGroup().allEntries()) {
+      const mine = entries.get(theirs.uuid.id);
+      if (!mine) {
+        if (!deleted.has(theirs.uuid.id)) return false; // 消した記録もないのに、こちらにない
+        continue;
+      }
+      const [a, b] = [second(mine.times.lastModTime), second(theirs.times.lastModTime)];
+      if (a < b || (a === b && !sameContent(mine, theirs))) return false;
+      if (second(mine.times.locationChanged) < second(theirs.times.locationChanged)) return false;
+    }
+    for (const g of other.db.getDefaultGroup().allGroups()) {
+      if (!groups.has(g.uuid.id) && !deleted.has(g.uuid.id)) return false;
+    }
+    // 相手の消した記録が、こちらにもあるか。消したはずのものが、こちらに残っていないか
+    for (const d of other.db.deletedObjects) {
+      const id = d.uuid?.id;
+      if (id && (!deleted.has(id) || entries.has(id) || groups.has(id))) return false;
+    }
+    // やめたパスワードの記録と、置き換えの印も、内容に数える
+    const marks = [...other.retiredKeys(), ...other.keysWith(RESET_PREFIX)];
+    return marks.every((key) => this.db.meta.customData.has(key));
+  }
+
+  /* ---------- 利用者による置き換えの印 ---------- */
+
+  private keysWith(prefix: string): string[] {
+    return [...this.db.meta.customData.keys()].filter((key) => key.startsWith(prefix));
+  }
+
+  /** これから正本を、この保管庫の内容で置き換える。ほかの端末が、置き換えとして受け取れるようにする。 */
+  markReset(): void {
+    const id = kdbxweb.ByteUtils.bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    this.db.meta.customData.set(RESET_PREFIX + id, { value: "1", lastModified: new Date() });
+  }
+
+  /** other がまだ知らない置き換えの印を、この保管庫が持っているか */
+  hasResetUnknownTo(other: Vault): boolean {
+    return this.keysWith(RESET_PREFIX).some((key) => !other.db.meta.customData.has(key));
+  }
+
+  /* ---------- やめたマスターパスワード ---------- */
+
+  private retiredKeys(): string[] {
+    return this.keysWith(RETIRED_PREFIX);
+  }
+
+  /** hash（パスワードのハッシュ）を、やめたものとして記録する。hash は書き換えない。 */
+  async retire(hash: Uint8Array): Promise<void> {
+    this.db.meta.customData.set(await retiredKeyName(hash), { value: "1", lastModified: new Date() });
+  }
+
+  /** hash が、この保管庫でやめたパスワードのものか */
+  async isRetired(hash: Uint8Array): Promise<boolean> {
+    return this.db.meta.customData.has(await retiredKeyName(hash));
   }
 
   /** もとが別の保管庫の項目を足す。内容がまったく同じものは足さない。ごみ箱は対象にしない。 */
@@ -437,6 +546,28 @@ export class Vault {
       const added = this.db.importEntry(entry, group, other.db);
       added.times.lastModTime = modified;
     }
+    this.inheritRetired(other); // 相手がやめたパスワードも引き継ぐ
+  }
+
+  /** other にある「やめたパスワード」の記録を、この保管庫にも足す。足したものがあれば true。 */
+  inheritRetired(other: Vault): boolean {
+    let added = false;
+    for (const key of other.retiredKeys()) {
+      const item = other.db.meta.customData.get(key);
+      if (!item || this.db.meta.customData.has(key)) continue;
+      this.db.meta.customData.set(key, { ...item });
+      added = true;
+    }
+    return added;
+  }
+
+  /**
+   * この保管庫の資格情報を、current のものにする（credentials は current と同じもの）。変更日時も合わせる。
+   * 復元で、内容だけを置き換えるために使う。
+   */
+  keepMasterOf(current: Vault, credentials: kdbxweb.Credentials): void {
+    this.setCredentials(credentials);
+    this.db.meta.keyChanged = current.db.meta.keyChanged;
   }
 
   /** マスターパスワードを変えた日時。どちらの端末のパスワードを残すかを決めるのに使う */
@@ -444,8 +575,11 @@ export class Vault {
     return this.db.meta.keyChanged?.getTime() ?? 0;
   }
 
-  /** マスターパスワードを変える。次の保存から、新しいものが要る。 */
-  changePassword(credentials: kdbxweb.Credentials): void {
+  /** マスターパスワードを変える。次の保存から、新しいものが要る。前のものは、やめたものとして記録する。 */
+  async changePassword(credentials: kdbxweb.Credentials): Promise<void> {
+    const old = this.copyPasswordHash();
+    await this.retire(old);
+    old.fill(0);
     this.setCredentials(credentials);
     this.db.meta.keyChanged = nextTime(this.db.meta.keyChanged);
   }
@@ -456,8 +590,9 @@ export class Vault {
     this.db.credentials = credentials;
   }
 
-  /** 資格情報と保護フィールドをゼロ埋めする。以後このインスタンスは使えない。 */
+  /** 資格情報と保護フィールドをゼロ埋めする。以後このインスタンスは使えない。2回呼んでもよい。 */
   dispose(): void {
+    if (this.db.groups.length === 0) return;
     wipe(this.db.credentials.passwordHash);
     wipe(this.db.credentials.keyFileHash);
     for (const entry of this.db.getDefaultGroup().allEntries()) {
@@ -581,11 +716,16 @@ function toTags(tags: string[], favorite: boolean): string[] {
   return [...set];
 }
 
+/**
+ * 空の値は、保護されているかどうかを比べない。kdbxweb は、空の保護フィールドを読み直すと
+ * ただの文字列にするため、比べると「メモリ上のもの」と「ファイルから読んだもの」が別物に見える。
+ */
 function sameFields(a: Map<string, FieldValue>, b: Map<string, FieldValue>): boolean {
   if (a.size !== b.size) return false;
+  const kind = (v: FieldValue) => (text(v) === "" ? "empty" : typeof v);
   for (const [key, value] of b) {
     const old = a.get(key);
-    if (old === undefined || typeof old !== typeof value || text(old) !== text(value)) return false;
+    if (old === undefined || kind(old) !== kind(value) || text(old) !== text(value)) return false;
   }
   return true;
 }

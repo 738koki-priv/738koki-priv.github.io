@@ -4,7 +4,7 @@ import type { SessionSnapshot } from "../core/session/session";
 import { useApp } from "./context";
 import { formatDateTime } from "./format";
 import { Icon } from "./Icon";
-import { errorMessage } from "./messages";
+import { MASTER_FOLLOWED, errorMessage } from "./messages";
 import { PasswordInput } from "./PasswordInput";
 import shared from "./shared.module.css";
 import s from "./Pane.module.css";
@@ -24,7 +24,7 @@ export function Snapshots({ snap }: { snap: SessionSnapshot }) {
     if (given === undefined) {
       const ok = await confirm({
         title: "この写しに戻しますか",
-        body: `${formatDateTime(takenAt)} の時点に戻します。いまの内容も写しとして残ります。${snap.sync ? "Google Drive との同期は止まります。つなぎ直すときに、どちらを使うか選べます。" : ""}`,
+        body: `${formatDateTime(takenAt)} の時点に戻します。マスターパスワードは、いまのまま変わりません。いまの内容も写しとして残ります。${snap.sync ? "Google Drive との同期は止まります。つなぎ直すときに、どちらを使うか選べます。" : ""}`,
         action: "戻す",
         danger: true,
       });
@@ -33,9 +33,9 @@ export function Snapshots({ snap }: { snap: SessionSnapshot }) {
     setBusy(true);
     setError(null);
     try {
-      const { count } = await session.restoreSnapshot(takenAt, given);
+      const { count, master } = await session.restoreSnapshot(takenAt, given);
       setAsking(null);
-      toast({ text: `${count}件の項目に戻しました` });
+      toast({ text: `${count}件の項目に戻しました${master === "file" ? MASTER_FOLLOWED : ""}` });
     } catch (e) {
       if (given === undefined && e instanceof VaultError && e.code === "wrong-password") setAsking(takenAt);
       else setError(errorMessage(e));

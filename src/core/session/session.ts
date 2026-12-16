@@ -1,6 +1,6 @@
 /** 保管庫の開閉と保存をまとめる。UI は snapshot を購読し、操作はこのクラスのメソッドで行う。 */
 import { VaultError } from "../errors";
-import { store, type StoredVault, type SyncLink } from "../storage/store";
+import { store, type AbsorbNote, type StoredVault, type SyncLink } from "../storage/store";
 import { duplicateFinder, importTag } from "../import/import";
 import {
   checkMasterPassword,
@@ -68,6 +68,8 @@ export class Session {
   private linkData: SyncLink | null = null;
   /** この端末でマスターパスワードを変える前のハッシュ。ロックすると消える */
   private previousHash: Uint8Array<ArrayBuffer> | null = null;
+  /** 利用者がまだ閉じていない、同期の知らせ */
+  private note: AbsorbNote | null = null;
   /** 保存済みの保管庫の番号（StoredVault.rev） */
   private rev = 0;
 
@@ -78,14 +80,16 @@ export class Session {
   getSnapshot = (): SessionSnapshot => this.snapshot;
 
   async boot(): Promise<void> {
-    const [saved, quick, link, quickSupported] = await Promise.all([
+    const [saved, quick, link, note, quickSupported] = await Promise.all([
       store.loadVault(),
       store.loadQuick(),
       store.loadLink(),
+      store.loadNotice(),
       isPasskeyLikelySupported(),
     ]);
     this.setQuick(quick ?? null);
     this.linkData = link ?? null;
+    this.note = note ?? null;
     this.rev = saved?.rev ?? 0;
     this.publishSync();
     this.set({ quickSupported, phase: saved ? "locked" : "setup", savedAt: saved?.savedAt ?? 0 });
@@ -232,21 +236,28 @@ export class Session {
    * .kdbx を読み込み、この端末の保管庫にする（既存の保管庫は置き換わる）。
    * 開けることを確かめ、書き込みが終わるまで、いまの保管庫には触れない。
    */
-  async importFile(bytes: ArrayBuffer, password?: string): Promise<{ upgraded: boolean; count: number }> {
-    const incoming = await Vault.open(bytes, await this.credentialsFor(password));
+  async importFile(
+    bytes: ArrayBuffer,
+    password?: string,
+  ): Promise<{ upgraded: boolean; count: number; master: "kept" | "file" }> {
+    const incoming = await Vault.open(bytes, await this.credentialsFor(password), "file");
     const { upgraded } = incoming.adopt();
+    // 端末に保管庫がなければ、ファイルのパスワードが、そのままマスターパスワードになる
+    let master: "same" | "kept" | "file" = "file";
     const replace = async () => {
       await this.settle();
       // 復元した内容で Drive の正本を黙って上書きしないよう、つながりを切る。つなぎ直すときに選んでもらう
       if (this.linkData) await this.setLink(null);
       await store.takeSnapshot(); // 読み込み直しを、後から取り消せるようにする
-      const savedAt = await this.write(incoming);
       const old = this.vault;
+      if (old) master = await this.keepMaster(old, incoming);
+      const savedAt = await this.write(incoming);
       this.start(incoming, savedAt);
       old?.dispose();
       if (password !== undefined) {
-        this.masterAt = Date.now();
-        // 包んであるのは前の保管庫の資格情報なので、登録し直してもらう
+        // 入力されたのがファイルだけのパスワードなら、マスターパスワードを確かめたことにはしない
+        if (master !== "kept") this.masterAt = Date.now();
+        // 保管庫を入れ替えたので、登録し直してもらう（ファイルのパスワードになった場合、包んであるのは前の資格情報）
         if (this.quickData) await this.dropQuick();
       }
     };
@@ -262,7 +273,29 @@ export class Session {
       incoming.dispose();
       throw e;
     }
-    return { upgraded, count: this.snapshot.items.length };
+    return { upgraded, count: this.snapshot.items.length, master: master === "file" ? "file" : "kept" };
+  }
+
+  /**
+   * 復元では、内容だけを置き換える。マスターパスワードは、いまのものを保ち、やめたパスワードの記録も引き継ぐ。
+   * そうしないと、変える前のバックアップや写しに戻したとき、やめたパスワードに戻ってしまう。
+   * ファイルの側がいまのパスワードをやめているとき（この端末が、変更をまだ受け取っていない）だけ、ファイルに合わせる。
+   */
+  private async keepMaster(current: Vault, incoming: Vault): Promise<"same" | "kept" | "file"> {
+    const mine = current.copyPasswordHash();
+    const theirs = incoming.copyPasswordHash();
+    try {
+      const same = sameBytes(mine.buffer, theirs.buffer);
+      const follow = !same && !(await current.isRetired(theirs)) && (await incoming.isRetired(mine));
+      incoming.inheritRetired(current);
+      if (same) return "same";
+      if (follow) return "file";
+      incoming.keepMasterOf(current, await credentialsFromHash(mine));
+      return "kept";
+    } finally {
+      mine.fill(0);
+      theirs.fill(0);
+    }
   }
 
   /** 画面はすぐにロックし、進行中の保存が終わってから鍵とデータを消す。 */
@@ -306,6 +339,7 @@ export class Session {
     const quick = this.quickData;
     await store.clear();
     this.linkData = null;
+    this.note = null;
     this.rev = 0;
     this.publishSync();
     this.setQuick(null);
@@ -432,6 +466,21 @@ export class Session {
     this.publishSync();
   }
 
+  /** これから正本を、この端末の内容で置き換える。ほかの端末に、置き換えとして伝わるようにする。 */
+  markReset(): void {
+    if (!this.opened) throw new VaultError("locked");
+    this.change((v) => v.markReset());
+  }
+
+  get notice(): AbsorbNote | null {
+    return this.note;
+  }
+  /** 開き直しても残るように保存する。保存できなくても、いまの画面には出せるので続ける。 */
+  async setNotice(note: AbsorbNote | null): Promise<void> {
+    this.note = note;
+    await store.saveNotice(note).catch(() => {});
+  }
+
   /** 未保存の変更をすべて書き終える。 */
   async flush(): Promise<void> {
     await this.settle();
@@ -455,75 +504,114 @@ export class Session {
     how: "sync" | "combine" | "use-drive",
     password: string | undefined,
     from: { fileId: string; revision: string },
-  ): Promise<void> {
+  ): Promise<AbsorbNote | null> {
     if (!this.opened) throw new VaultError("locked");
     const remote = await this.openRemote(bytes, password);
-    const { upgraded } = remote.adopt();
     let passwordChanged = false;
-    await this.exclusive(async () => {
-      const local = this.opened;
-      if (!local) {
-        remote.dispose();
-        throw new VaultError("locked");
-      }
-      const oldHash = local.copyPasswordHash();
-      const newHash = remote.copyPasswordHash();
-      passwordChanged = !sameBytes(oldHash.buffer, newHash.buffer);
-      oldHash.fill(0);
-      const changed = this.dirty || this.rev !== this.linkData?.syncedRev;
-      const now = Date.now();
+    let note: AbsorbNote | null = null;
+    try {
+      const { upgraded } = remote.adopt();
+      await this.exclusive(async () => {
+        const local = this.opened;
+        if (!local) throw new VaultError("locked");
+        const oldHash = local.copyPasswordHash();
+        const newHash = remote.copyPasswordHash();
+        try {
+          const differs = !sameBytes(oldHash.buffer, newHash.buffer);
+          const sameOrigin = local.sharesOrigin(remote);
+          // この端末がやめたパスワードの正本からは、資格情報を受け取らない。置き換えにも使わない
+          const retired = differs && (await local.isRetired(newHash));
+          if (retired && (!sameOrigin || how === "use-drive")) throw new VaultError("retired-key");
+          const changed = this.dirty || this.rev !== this.linkData?.syncedRev;
+          const now = Date.now();
 
-      if (how === "use-drive" || (how === "sync" && !changed)) {
-        if (how === "use-drive") {
-          await store.takeSnapshot();
-          this.dirty = false;
-        } else if (!local.sharesOrigin(remote)) {
-          await store.takeSnapshot(); // 正本が別の保管庫に置き換わっていた
-        }
-        const link = { ...from, syncedRev: this.rev + 1, syncedAt: now };
-        const savedAt = await this.commit(bytes, link); // 正本と同じバイト列を、そのまま置く
-        this.set({ savedAt });
-        if (!this.dirty) {
-          this.vault = remote;
-          local.dispose();
-          this.dirty = upgraded;
-          newHash.fill(0);
+          // 置き換えてよいのは、利用者が選んだとき（この端末で、またはほかの端末で）と、
+          // 置き換えても手元の内容を失わないときだけ
+          const covered = sameOrigin && remote.covers(local);
+          const replace =
+            how === "use-drive" ||
+            (how === "sync" &&
+              !changed &&
+              !retired &&
+              (!sameOrigin || covered || remote.hasResetUnknownTo(local)));
+          if (replace) {
+            if (how === "use-drive") {
+              await store.takeSnapshot();
+              this.dirty = false;
+            } else if (!covered) {
+              await store.takeSnapshot(); // 別の保管庫か、ほかの端末が選んだ置き換え
+              note = "replaced";
+            }
+            const link = { ...from, syncedRev: this.rev + 1, syncedAt: now };
+            const savedAt = await this.commit(bytes, link); // 正本と同じバイト列を、そのまま置く
+            this.set({ savedAt });
+            if (!this.dirty) {
+              // 資格情報が変わるなら、これまでのパスワードを、やめたものとして残す
+              // それより前にやめたものの記録も引き継ぐ
+              let record = differs && !(await remote.isRetired(oldHash));
+              if (record) await remote.retire(oldHash);
+              if (remote.inheritRetired(local)) record = true;
+              this.vault = remote;
+              local.dispose();
+              this.dirty = upgraded || record;
+              passwordChanged = differs;
+              this.publishItems();
+              return;
+            }
+            // 書き込みの間に編集があった。手元に正本を統合する（置き換えてはいないので、知らせない）
+            note = null;
+          } else {
+            await store.takeSnapshot();
+            // 未同期の変更があるときは、ふつうの統合（この端末でパスワードを変えた直後も含む）なので知らせない
+            if (!changed && retired) note = "old-password";
+            else if (!changed && how === "sync") note = "recovered";
+          }
+          if (sameOrigin) {
+            // パスワードが違うとき、どちらを残すか。手元でやめたものには戻らない。
+            // 相手が手元のものをやめていれば相手に合わせ、互いに知らなければ、後から変えたほうを残す
+            const adopt =
+              differs &&
+              !retired &&
+              ((await remote.isRetired(oldHash)) || local.passwordChangedAt <= remote.passwordChangedAt);
+            if (adopt) {
+              await local.retire(oldHash);
+              local.setCredentials(await credentialsFromHash(newHash));
+              passwordChanged = true;
+            } else if (differs) await local.retire(newHash);
+            // やめたパスワードの正本は、それを知る相手が作ったものかもしれない。消した記録は受け取らない
+            local.merge(remote, { ignoreDeletions: retired });
+            remote.dispose();
+          } else {
+            // もとが別なら正本を土台にする。ほかの端末から見て、正本の項目が別物に変わらないようにするため
+            if (differs) await remote.retire(oldHash);
+            remote.merge(local);
+            this.vault = remote;
+            local.dispose();
+            passwordChanged = differs;
+          }
           this.publishItems();
-          return;
-        }
-        // 書き込みの間に編集があった。手元に正本を統合する
-      } else {
-        await store.takeSnapshot();
-      }
-      if (local.sharesOrigin(remote)) {
-        // パスワードが違うときは、後から変えたほうを残す
-        if (local.passwordChangedAt > remote.passwordChangedAt) {
-          passwordChanged = false;
+          this.dirty = false;
+          try {
+            // syncedRev を古いままにして、統合した結果が「未同期」になるようにする
+            const link = { ...from, syncedRev: -1, syncedAt: this.linkData?.syncedAt ?? now };
+            this.set({ savedAt: await this.write(this.vault ?? remote, link) });
+          } catch (e) {
+            this.dirty = true;
+            throw e;
+          }
+        } finally {
+          oldHash.fill(0);
           newHash.fill(0);
-        } else local.setCredentials(await credentialsFromHash(newHash));
-        local.merge(remote);
-        remote.dispose();
-      } else {
-        // もとが別なら正本を土台にする。ほかの端末から見て、正本の項目が別物に変わらないようにするため
-        newHash.fill(0);
-        remote.merge(local);
-        this.vault = remote;
-        local.dispose();
-      }
-      this.publishItems();
-      this.dirty = false;
-      try {
-        // syncedRev を古いままにして、統合した結果が「未同期」になるようにする
-        const link = { ...from, syncedRev: -1, syncedAt: this.linkData?.syncedAt ?? now };
-        this.set({ savedAt: await this.write(this.vault ?? remote, link) });
-      } catch (e) {
-        this.dirty = true;
-        throw e;
-      }
-    });
+        }
+      });
+    } finally {
+      if (this.vault !== remote) remote.dispose(); // 途中で失敗しても、復号した正本を残さない
+    }
     if (passwordChanged && password !== undefined) this.masterAt = Date.now();
     // 包んであるのは前のマスターパスワードの資格情報なので、登録し直してもらう
     if (passwordChanged && this.quickData) await this.dropQuick();
+    if (note) await this.setNotice(note);
+    return note;
   }
 
   private credentialsFor(password: string | undefined) {
@@ -535,12 +623,12 @@ export class Session {
   /** いまの資格情報で開く。この端末で変えた直後なら、正本はまだ前のパスワードなので、それも試す。 */
   private async openRemote(bytes: ArrayBuffer, password: string | undefined): Promise<Vault> {
     try {
-      return await Vault.open(bytes, await this.credentialsFor(password));
+      return await Vault.open(bytes, await this.credentialsFor(password), "drive");
     } catch (e) {
       const previous = this.previousHash;
       if (password !== undefined || !previous || !(e instanceof VaultError && e.code === "wrong-password"))
         throw e;
-      return Vault.open(bytes, await credentialsFromHash(new Uint8Array(previous)));
+      return Vault.open(bytes, await credentialsFromHash(new Uint8Array(previous)), "drive");
     }
   }
 
@@ -567,7 +655,16 @@ export class Session {
         wipe(fresh.passwordHash);
         throw new VaultError("wrong-password");
       }
-      vault.changePassword(fresh);
+      // やめたパスワードに戻すと、ほかの端末がそれを「やめたもの」として受け取らず、同期がそろわなくなる
+      const next = new Uint8Array(fresh.passwordHash!.getBinary());
+      const reused = await vault.isRetired(next);
+      next.fill(0);
+      if (reused) {
+        hash.fill(0);
+        wipe(fresh.passwordHash);
+        throw new VaultError("reused-key");
+      }
+      await vault.changePassword(fresh);
       this.previousHash?.fill(0);
       this.previousHash = hash;
       this.dirty = false;
@@ -616,7 +713,10 @@ export class Session {
     (await store.loadSnapshots()).map(({ takenAt, savedAt }) => ({ takenAt, savedAt }));
 
   /** 写しの内容に戻す。パスワードが今と違う写しは、password がないと wrong-password になる。 */
-  async restoreSnapshot(takenAt: number, password?: string): Promise<{ count: number }> {
+  async restoreSnapshot(
+    takenAt: number,
+    password?: string,
+  ): Promise<{ count: number; master: "kept" | "file" }> {
     const found = (await store.loadSnapshots()).find((s) => s.takenAt === takenAt);
     if (!found) throw new VaultError("no-vault");
     return this.importFile(found.bytes, password);
@@ -630,7 +730,7 @@ export class Session {
   ): Promise<void> {
     await this.withTab(async () => {
       if (await store.loadVault()) throw new VaultError("busy");
-      const vault = await Vault.open(bytes, await credentialsFromPassword(password));
+      const vault = await Vault.open(bytes, await credentialsFromPassword(password), "drive");
       await this.commit(bytes, { ...from, syncedRev: this.rev + 1, syncedAt: Date.now() });
       this.masterAt = Date.now();
       this.open(vault, { bytes, savedAt: Date.now(), rev: this.rev });

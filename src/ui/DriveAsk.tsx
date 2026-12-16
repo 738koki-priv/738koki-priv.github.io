@@ -4,14 +4,15 @@ import { useApp } from "./context";
 import { formatDateTime } from "./format";
 import { Icon } from "./Icon";
 import { PasswordInput } from "./PasswordInput";
-import { DRIVE_ERRORS, connectDrive, connectMessage, sync, useSync } from "./services";
+import { connectDrive, connectMessage, sync, syncErrorMessage, useSync } from "./services";
 import shared from "./shared.module.css";
 import s from "./Pane.module.css";
 
 /** 同期を進めるために、利用者の判断が要ることを尋ねる。一覧と設定画面の両方に出す。 */
 export function DriveAsk({ ask }: { ask: NonNullable<SyncSnapshot["ask"]> }) {
   const { confirm, toast } = useApp();
-  const { error: syncError } = useSync();
+  const state = useSync();
+  const syncError = state.error;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [choice, setChoice] = useState<LinkChoice>("combine");
@@ -43,7 +44,7 @@ export function DriveAsk({ ask }: { ask: NonNullable<SyncSnapshot["ask"]> }) {
       別のアカウントでつなぐ
     </button>
   );
-  const shown = error ?? (syncError && syncError !== "missing" && !busy ? DRIVE_ERRORS[syncError] : null);
+  const shown = error ?? (syncError && syncError !== "missing" && !busy ? syncErrorMessage(state) : null);
   const failure = shown && (
     <p className={shared.error} role="alert">
       <Icon name="alert" size={18} />
@@ -58,10 +59,10 @@ export function DriveAsk({ ask }: { ask: NonNullable<SyncSnapshot["ask"]> }) {
         <h2>Drive の保管庫のマスターパスワード</h2>
         <p className={s.note}>
           {ask.choice === "sync"
-            ? "Drive の保管庫は、この端末と違うマスターパスワードで暗号化されています。ほかの端末で変えたなら新しいものを、この端末で変えたなら前のものを入力してください。"
+            ? "Drive の保管庫は、この端末と違うマスターパスワードで暗号化されています。ほかの端末で変えたなら、新しいものを入力してください。この端末で変えた直後なら、前のものを入力してください。"
             : "Drive の保管庫は、この端末と違うマスターパスワードで作られています。"}
           {ask.choice === "sync"
-            ? "この後は、最後に変えたほうのパスワードにそろえます。"
+            ? "この端末でやめたパスワードには戻りません。"
             : "これからは、この端末でも同じパスワードを使います。"}
         </p>
         <PasswordInput
@@ -140,7 +141,7 @@ export function DriveAsk({ ask }: { ask: NonNullable<SyncSnapshot["ask"]> }) {
         title: toDevice ? "この端末の保管庫を置き換えますか" : "Drive の保管庫を置き換えますか",
         body: toDevice
           ? "この端末だけにある項目は消え、Drive の内容になります。"
-          : "Drive だけにある項目は消え、この端末の内容になります。ほかの端末も、次の同期でこの内容になります。",
+          : "Drive だけにある項目は消え、この端末の内容になります。ほかの端末も、次の同期でこの内容になります。まだ送っていない変更がある端末は、その端末の内容と統合します。",
         action: "置き換える",
         danger: true,
       });

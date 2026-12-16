@@ -80,11 +80,17 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
-  const path = request.mode === "navigate" && url.pathname === "/" ? "/index.html" : url.pathname;
+  // 画面の遷移は、どのパスでも承認済みの index.html を返す。ほかは、承認済みの版にあるファイルだけを返す。
+  // ほかのキャッシュやネットワークには取りに行かない（承認していない内容を、この配信元で表示しないため）
+  const page = request.mode === "navigate";
   event.respondWith(
     (async () => {
       const cache = await caches.open((await readApproved()) ?? CACHE);
-      return (await cache.match(path)) ?? (await caches.match(path)) ?? fetch(request);
+      const hit = await cache.match(page ? "/index.html" : url.pathname);
+      if (hit) return hit;
+      // 承認済みの版に index.html がない（壊れている）ときだけは、開けなくなるのを避けて取りに行く
+      if (page) return fetch(request);
+      return new Response("", { status: 404, statusText: "Not Found" });
     })(),
   );
 });
