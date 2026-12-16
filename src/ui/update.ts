@@ -1,28 +1,28 @@
-/** Service Worker の登録と、新しい版の検出。切り替えは利用者が選んだときだけ行う（仕様8節）。 */
+/**
+ * Service Worker の登録と、新しい版の案内。
+ * どの版を表示するかは Service Worker が記録していて、「更新する」を押すまで変わらない（仕様8節）。
+ */
 import { useSyncExternalStore } from "react";
 
 const CHECK_EVERY_MS = 60 * 60_000;
-let waiting: ServiceWorker | null = null;
+let ready = false;
 const listeners = new Set<() => void>();
-const found = (worker: ServiceWorker | null) => {
-  waiting = worker;
-  listeners.forEach((fn) => fn());
-};
 
 export function startUpdates(): void {
   if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
-  void navigator.serviceWorker
+  const { serviceWorker } = navigator;
+  serviceWorker.addEventListener("message", (e: MessageEvent<{ update?: boolean; activated?: boolean }>) => {
+    if (e.data.activated) location.reload();
+    if (e.data.update === undefined) return;
+    ready = e.data.update;
+    listeners.forEach((fn) => fn());
+  });
+  serviceWorker.startMessages();
+  void serviceWorker
     .register("/sw.js", { updateViaCache: "none" })
-    .then((registration) => {
-      const inspect = (worker: ServiceWorker | null) => {
-        // 最初の登録では、まだ古い版がないので知らせない
-        if (worker?.state === "installed" && navigator.serviceWorker.controller) found(worker);
-      };
-      inspect(registration.waiting);
-      registration.addEventListener("updatefound", () => {
-        const worker = registration.installing;
-        worker?.addEventListener("statechange", () => inspect(worker));
-      });
+    .then(async (registration) => {
+      // 前に開いたときに届いていて、まだ承認していない版がないかを尋ねる
+      (await serviceWorker.ready).active?.postMessage("status");
       let last = Date.now();
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState !== "visible" || Date.now() - last < CHECK_EVERY_MS) return;
@@ -39,11 +39,10 @@ export const useUpdateReady = (): boolean =>
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
-    () => waiting !== null,
+    () => ready,
   );
 
-/** 新しい版に切り替えて再読み込みする。 */
+/** 新しい版を承認する。Service Worker が切り替え終わると、画面を開き直す。 */
 export function applyUpdate(): void {
-  navigator.serviceWorker.addEventListener("controllerchange", () => location.reload(), { once: true });
-  waiting?.postMessage("activate");
+  void navigator.serviceWorker.ready.then((r) => r.active?.postMessage("activate"));
 }

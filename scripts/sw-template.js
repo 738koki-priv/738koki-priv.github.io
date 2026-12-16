@@ -3,36 +3,77 @@
  *
  * - 入れるのは、ビルド時に作った一覧（FILES）の静的ファイルだけ。API の応答は扱わない
  * - 取得時に SHA-256 を照合する。配信の途中で新旧のファイルが混ざっていたら、登録に失敗して前の版を使い続ける
- * - 新しい版は待機させ、利用者が「更新する」を押したときだけ切り替える
+ * - 表示するのは、利用者が承認した版だけ。ブラウザは、アプリがすべて閉じられると待機中の
+ *   Service Worker を勝手に有効にする。そのため「有効になった版」と「表示する版」を分けて記録する
  */
 const VERSION = "__VERSION__";
 const FILES = __FILES__;
 const PREFIX = "app-";
 const CACHE = PREFIX + VERSION;
+/** 承認済みの版の名前だけを入れておくキャッシュ */
+const STATE = "state";
+const APPROVED = "/approved";
+
+async function readApproved() {
+  const saved = await (await caches.open(STATE)).match(APPROVED);
+  const name = saved && (await saved.text());
+  return name && (await caches.has(name)) ? name : null;
+}
+
+async function approve(name) {
+  await (await caches.open(STATE)).put(APPROVED, new Response(name));
+}
+
+/** 表示中の版と、承認待ちの版のほかを消す。 */
+async function removeOthers(...keep) {
+  for (const name of await caches.keys()) {
+    if (name.startsWith(PREFIX) && !keep.includes(name)) await caches.delete(name);
+  }
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE)
-      .then((cache) =>
-        cache.addAll(FILES.map(([url, integrity]) => new Request(url, { integrity, cache: "reload" }))),
-      ),
+    (async () => {
+      const cache = await caches.open(CACHE);
+      await cache.addAll(FILES.map(([url, integrity]) => new Request(url, { integrity, cache: "reload" })));
+      await self.skipWaiting(); // 有効になっても、承認されるまで表示は前の版のまま
+    })(),
   );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
-      for (const name of await caches.keys()) {
-        if (name.startsWith(PREFIX) && name !== CACHE) await caches.delete(name);
-      }
+      let approved = await readApproved();
+      if (!approved) {
+        // 初めての登録か、承認の記録がない 0.4.0 からの移行。0.4.0 の画面は案内を受け取れず、
+        // 前の版を出し続けると取り残されるため、このときだけは次に開いたときに切り替える。
+        // 開いたままの画面が困らないよう、前の版のファイルは次の更新まで残す
+        approved = CACHE;
+        await approve(approved);
+      } else await removeOthers(approved, CACHE);
       await self.clients.claim();
+      for (const client of await self.clients.matchAll()) client.postMessage({ update: approved !== CACHE });
     })(),
   );
 });
 
 self.addEventListener("message", (event) => {
-  if (event.data === "activate") self.skipWaiting();
+  const { data, source } = event;
+  if (data === "status") {
+    event.waitUntil(readApproved().then((name) => source.postMessage({ update: !!name && name !== CACHE })));
+  }
+  if (data === "activate") {
+    event.waitUntil(
+      (async () => {
+        await approve(CACHE);
+        await removeOthers(CACHE);
+        source.postMessage({ activated: true });
+        // 0.4.0 の画面は上の知らせを受け取れないので、こちらから開き直す
+        await source.navigate?.(source.url).catch(() => {});
+      })(),
+    );
+  }
 });
 
 self.addEventListener("fetch", (event) => {
@@ -40,11 +81,10 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   const path = request.mode === "navigate" && url.pathname === "/" ? "/index.html" : url.pathname;
-  if (!FILES.some(([file]) => file === path)) return;
   event.respondWith(
-    caches
-      .open(CACHE)
-      .then((cache) => cache.match(path))
-      .then((hit) => hit ?? fetch(request)),
+    (async () => {
+      const cache = await caches.open((await readApproved()) ?? CACHE);
+      return (await cache.match(path)) ?? (await caches.match(path)) ?? fetch(request);
+    })(),
   );
 });
