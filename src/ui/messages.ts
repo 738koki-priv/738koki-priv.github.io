@@ -10,6 +10,7 @@ const MESSAGES: Record<VaultErrorCode, string> = {
   "no-vault": "この端末に保管庫が見つかりません。ページを再読み込みしてください。",
   storage: "端末に保存できませんでした。空き容量と、プライベートブラウズでないことを確かめてください。",
   "invalid-input": "入力内容を確かめてください。",
+  locked: "途中でロックしました。もう一度開くと続けます。",
   "quick-cancelled": "本人確認が完了しませんでした。もう一度試してください。",
   "quick-unsupported":
     "この環境では使えません。パスキーの保存先に、iPhone では「パスワード」、Windows では「Windows Hello」を選ぶと使えることがあります。",

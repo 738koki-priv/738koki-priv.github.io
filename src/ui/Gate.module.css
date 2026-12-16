@@ -148,3 +148,17 @@
     flex: none;
   }
 }
+
+.fileButton {
+  min-height: 60px;
+  padding: 10px 16px;
+  border: 1px solid var(--field-line);
+  border-radius: 12px;
+  background: transparent;
+  text-align: start;
+}
+.fileButton small,
+.lead small {
+  display: block;
+  color: var(--muted);
+}

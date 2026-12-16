@@ -7,7 +7,27 @@ import type { QuickUnlockData } from "../unlock/quick-unlock";
 export interface StoredVault {
   bytes: ArrayBuffer;
   savedAt: number;
+  /** 保存するたびに増える番号。どこまで同期したかを見分ける */
+  rev: number;
 }
+
+/** Drive の正本とのつながり。機密の値は含まない。 */
+export interface SyncLink {
+  fileId: string;
+  /** 最後に取り込んだか送った、正本の版 */
+  revision: string;
+  /** 正本と同じ内容になった時点の StoredVault.rev */
+  syncedRev: number;
+  syncedAt: number;
+}
+
+/** 統合の前などに取っておく、暗号化済みの写し */
+export interface VaultSnapshot {
+  bytes: ArrayBuffer;
+  savedAt: number;
+  takenAt: number;
+}
+const SNAPSHOTS_MAX = 5;
 
 export interface Settings {
   /** 無操作ロックまでの分数 */
@@ -71,8 +91,30 @@ async function run<T>(mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRe
 }
 
 export const store = {
-  loadVault: () => run<StoredVault | undefined>("readonly", (s) => s.get("vault")),
-  saveVault: (v: StoredVault) => run("readwrite", (s) => s.put(v, "vault")),
+  async loadVault(): Promise<StoredVault | undefined> {
+    const saved = await run<StoredVault | undefined>("readonly", (s) => s.get("vault"));
+    return saved && { ...saved, rev: saved.rev ?? 0 };
+  },
+  /** 保管庫とつながりを、片方だけ書かれることのないように1回で書き込む。 */
+  saveVault: (v: StoredVault, link?: SyncLink) =>
+    run("readwrite", (s) => {
+      if (link) s.put(link, "sync");
+      return s.put(v, "vault");
+    }),
+  loadLink: () => run<SyncLink | undefined>("readonly", (s) => s.get("sync")),
+  async saveLink(v: SyncLink | null): Promise<void> {
+    if (v) await run("readwrite", (s) => s.put(v, "sync"));
+    else await run("readwrite", (s) => s.delete("sync"));
+  },
+  /** いまの保管庫を写しておく。古いものから消し、直近の5つを残す。 */
+  async takeSnapshot(): Promise<void> {
+    const [vault, list] = await Promise.all([this.loadVault(), this.loadSnapshots()]);
+    if (!vault) return;
+    const next = [{ bytes: vault.bytes, savedAt: vault.savedAt, takenAt: Date.now() }, ...list];
+    await run("readwrite", (s) => s.put(next.slice(0, SNAPSHOTS_MAX), "snapshots"));
+  },
+  loadSnapshots: async () =>
+    (await run<VaultSnapshot[] | undefined>("readonly", (s) => s.get("snapshots"))) ?? [],
   loadQuick: () => run<QuickUnlockData | undefined>("readonly", (s) => s.get("quick-unlock")),
   saveQuick: (v: QuickUnlockData) => run("readwrite", (s) => s.put(v, "quick-unlock")),
   deleteQuick: () => run("readwrite", (s) => s.delete("quick-unlock")),

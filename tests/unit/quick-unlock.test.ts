@@ -181,7 +181,7 @@ describe("Session のクイック解錠", () => {
     const v = await newVault();
     const db = (v as unknown as { db: kdbxweb.Kdbx }).db;
     db.header.kdfParameters!.set("I", kdbxweb.VarDictionary.ValueType.UInt64, kdbxweb.Int64.from(2));
-    await store.saveVault({ bytes: await v.toBytes(), savedAt: 1 });
+    await store.saveVault({ bytes: await v.toBytes(), savedAt: 1, rev: 1 });
     await s.unlockQuick();
     expect(s.info!.kdf.iterations).toBe(KDF_DEFAULT.iterations);
     await s.lock();

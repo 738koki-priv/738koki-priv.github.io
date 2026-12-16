@@ -10,7 +10,7 @@ const CSP = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com",
+  "connect-src 'self' https://www.googleapis.com",
   "manifest-src 'self'",
   "worker-src 'self'",
   "base-uri 'none'",

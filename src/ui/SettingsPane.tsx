@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from "react";
-import { config } from "../config";
+import { config, isDriveConfigured } from "../config";
 import { KDF_DEFAULT, measureKdf } from "../core/vault/engine";
 import type { SessionSnapshot } from "../core/session/session";
 import type { Settings } from "../core/storage/store";
 import { useApp } from "./context";
+import { DriveSettings } from "./DriveSettings";
 import { FilePicker } from "./FilePicker";
 import { formatDateTime } from "./format";
 import { Icon } from "./Icon";
@@ -33,7 +34,7 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
   const erase = async () => {
     const ok = await confirm({
       title: "この端末のデータを消去しますか",
-      body: `${snap.items.length}件の項目と設定を、この端末から完全に消します。バックアップを書き出していなければ、元に戻せません。`,
+      body: `${snap.items.length}件の項目と設定を、この端末から完全に消します。${snap.sync && !snap.sync.pending ? "Google Drive 上の保管庫は残ります。" : "バックアップを書き出していなければ、元に戻せません。"}`,
       action: "すべて消去する",
       danger: true,
     });
@@ -86,9 +87,18 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
         <h1>設定</h1>
       </header>
       <div className={s.scroll}>
+        {isDriveConfigured() && (
+          <Section title="Google Drive との同期">
+            <DriveSettings snap={snap} />
+          </Section>
+        )}
+
         <Section title="バックアップ">
           <p className={s.note}>
-            いまは、この端末の中だけに保存しています。端末の故障やブラウザのデータ消去に備えて、ときどき書き出してください。書き出したファイルも暗号化されています。
+            {snap.sync
+              ? "Drive のファイルを誤って消したときなどに備えて、ときどき書き出してください。"
+              : "いまは、この端末の中だけに保存しています。端末の故障やブラウザのデータ消去に備えて、ときどき書き出してください。"}
+            書き出したファイルも暗号化されています。
           </p>
           <div className={s.rowButtons}>
             <button type="button" className={shared.primary} onClick={() => void exportVault()}>
@@ -96,7 +106,7 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
               .kdbx を書き出す
             </button>
           </div>
-          <Restore count={snap.items.length} />
+          <Restore count={snap.items.length} linked={!!snap.sync} />
         </Section>
 
         <Section title="ロック解除">
@@ -231,7 +241,8 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
 
         <Section title="初期化">
           <p className={s.note}>
-            この端末に保存した保管庫と設定をすべて消します。書き出したファイルは消えません。
+            この端末に保存した保管庫と設定をすべて消します。書き出したファイルと Google Drive
+            上の保管庫は消えません。
           </p>
           <button type="button" className={`${shared.button} ${s.remove}`} onClick={() => void erase()}>
             この端末のデータを消去
@@ -279,7 +290,7 @@ function Choice<T extends string | number>({ label, value, options, onChange }: 
   );
 }
 
-function Restore({ count }: { count: number }) {
+function Restore({ count, linked }: { count: number; linked: boolean }) {
   const { session, confirm, toast } = useApp();
   const [file, setFile] = useState<File | null>(null);
   const [password, setPassword] = useState("");
@@ -290,7 +301,7 @@ function Restore({ count }: { count: number }) {
     if (!file || !password || busy) return;
     const ok = await confirm({
       title: "いまの保管庫を置き換えますか",
-      body: `いまの${count}件の項目は、「${file.name}」の内容に置き換わります。必要なら先に書き出してください。`,
+      body: `いまの${count}件の項目は、「${file.name}」の内容に置き換わります。必要なら先に書き出してください。${linked ? "Google Drive との同期は止まります。つなぎ直すときに、どちらを使うか選べます。" : ""}`,
       action: "置き換える",
       danger: true,
     });

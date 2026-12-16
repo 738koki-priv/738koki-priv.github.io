@@ -78,6 +78,28 @@ export interface ItemDraft {
 const text = (v: FieldValue | undefined): string =>
   v === undefined ? "" : typeof v === "string" ? v : v.getText();
 
+/**
+ * 更新日時を進める。KDBX は秒までしか記録しないため秒にそろえ、前の値より必ず新しくする。
+ * そろえないと、保存して読み直した側が古く見え、統合で誤った履歴ができる。
+ */
+function nextTime(previous: Date | undefined): Date {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  return new Date(Math.max(now, (previous?.getTime() ?? 0) + 1000));
+}
+function touch(entry: Entry): void {
+  const time = nextTime(entry.times.lastModTime);
+  entry.times.lastModTime = time;
+  entry.times.lastAccessTime = time;
+}
+function truncateTimes({ times }: Entry): void {
+  const toSecond = (d: Date | undefined) => d && new Date(Math.floor(d.getTime() / 1000) * 1000);
+  times.lastModTime = toSecond(times.lastModTime);
+  times.locationChanged = toSecond(times.locationChanged);
+}
+function touchLocation(entry: Entry, previous: Date | undefined): void {
+  entry.times.locationChanged = nextTime(previous);
+}
+
 export class Vault {
   private constructor(private readonly db: kdbxweb.Kdbx) {}
 
@@ -217,7 +239,7 @@ export class Vault {
       this.remember(existing);
       existing.fields = next;
       existing.tags = tags;
-      existing.times.update();
+      touch(existing);
       return existing.uuid.id;
     }
     const entry = this.db.createEntry(this.db.getDefaultGroup());
@@ -233,7 +255,7 @@ export class Vault {
       entry.tags.filter((t) => t !== FAVORITE_TAG),
       favorite,
     );
-    entry.times.update();
+    touch(entry);
   }
 
   duplicate(id: string): string {
@@ -253,7 +275,9 @@ export class Vault {
     const entry = this.find(id);
     if (!entry || this.inRecycleBin(entry)) return;
     this.db.createRecycleBin(); // 無効なままだと完全に消えてしまうため、必ず用意する
+    const moved = entry.times.locationChanged;
     this.db.remove(entry);
+    touchLocation(entry, moved);
   }
 
   /** ごみ箱から元のグループへ戻す。元のグループがなければルート直下に置く。 */
@@ -262,7 +286,64 @@ export class Vault {
     if (!entry || !this.inRecycleBin(entry)) return;
     const previous = entry.previousParentGroup && this.db.getGroup(entry.previousParentGroup);
     const target = previous && !this.groupInRecycleBin(previous) ? previous : this.db.getDefaultGroup();
+    const moved = entry.times.locationChanged;
     this.db.move(entry, target);
+    touchLocation(entry, moved);
+  }
+
+  /* ---------- 統合 ---------- */
+
+  /**
+   * ほかの端末で変わった保管庫を取り込む。どちらの変更も残す。
+   * 同じ項目を両方で編集していたら、新しいほうを採り、古いほうは履歴に入れる。
+   * もとが別々の保管庫なら、相手の項目を足す。
+   */
+  merge(other: Vault): void {
+    if (!this.sharesOrigin(other)) return this.include(other);
+    const root = this.db.getDefaultGroup();
+    // ファイルから読んだ側は秒までしか持たない。手元も秒にそろえないと、同じ版が別物に見える
+    for (const entry of root.allEntries()) for (const e of [entry, ...entry.history]) truncateTimes(e);
+    const mine = new Map([...root.allEntries()].map((e) => [e.uuid.id, e]));
+    for (const theirs of other.db.getDefaultGroup().allEntries()) {
+      const entry = mine.get(theirs.uuid.id);
+      if (!entry) continue;
+      // 同じ秒に別々の編集をすると、kdbxweb は相手の編集を捨てる。手元を1秒進めて、相手を履歴に残す
+      if (entry.lastModTime === theirs.lastModTime && !sameContent(entry, theirs)) touchPast(entry);
+    }
+    for (const entry of mine.values()) {
+      // 手元の履歴はすべて残す。指定しないと、途中の版が相手側で消されたものとみなされる
+      entry._editState = { added: entry.history.map((h) => h.lastModTime), deleted: [] };
+    }
+    this.db.merge(other.db); // 履歴の件数も、ここで上限にそろう
+    this.db.removeLocalEditState();
+  }
+
+  /** 同じ保管庫から分かれたものか */
+  sharesOrigin(other: Vault): boolean {
+    return this.db.getDefaultGroup().uuid.equals(other.db.getDefaultGroup().uuid);
+  }
+
+  /** もとが別の保管庫の項目を足す。内容がまったく同じものは足さない。ごみ箱は対象にしない。 */
+  private include(other: Vault): void {
+    const mine = [...this.db.getDefaultGroup().allEntries()].filter((e) => !this.inRecycleBin(e));
+    for (const entry of other.db.getDefaultGroup().allEntries()) {
+      if (other.inRecycleBin(entry) || mine.some((e) => sameContent(e, entry))) continue;
+      const names: string[] = [];
+      for (let g = entry.parentGroup; g?.parentGroup; g = g.parentGroup) names.unshift(g.name ?? "");
+      let group = this.db.getDefaultGroup();
+      for (const name of names) {
+        group = group.groups.find((g) => g.name === name) ?? this.db.createGroup(group, name);
+      }
+      const modified = entry.times.lastModTime;
+      const added = this.db.importEntry(entry, group, other.db);
+      added.times.lastModTime = modified;
+    }
+  }
+
+  /** 資格情報を差し替える。次の保存から、新しいマスターパスワードで暗号化される。 */
+  setCredentials(credentials: kdbxweb.Credentials): void {
+    wipe(this.db.credentials.passwordHash);
+    this.db.credentials = credentials;
   }
 
   /** 資格情報と保護フィールドをゼロ埋めする。以後このインスタンスは使えない。 */
@@ -302,6 +383,19 @@ export class Vault {
     for (let g = group; g; g = g.parentGroup) if (g.uuid.equals(bin)) return true;
     return false;
   }
+}
+
+function sameContent(a: Entry, b: Entry): boolean {
+  return (
+    sameFields(a.fields, b.fields) &&
+    sameTags(a.tags, b.tags) &&
+    a.binaries.size === b.binaries.size &&
+    [...a.binaries.keys()].every((name) => b.binaries.has(name))
+  );
+}
+
+function touchPast(entry: Entry): void {
+  entry.times.lastModTime = new Date(entry.lastModTime + 1000);
 }
 
 function summarize(entry: Entry): ItemSummary {
