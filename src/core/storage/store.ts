@@ -22,6 +22,15 @@ export interface SyncLink {
   syncedAt: number;
 }
 
+/**
+ * 正本を取り込んだときに、利用者に知らせること。閉じるまで残すので、種類だけを保存する。
+ *  recovered: 正本に、この端末の同期済みの内容が欠けていた（古い版に戻された、ほかの端末に上書きされた）。統合して送り直す
+ *  old-password: 正本が、やめたマスターパスワードのままだった。内容だけを取り込み、いまのパスワードで送り直す
+ *  replaced: 正本が、ほかの端末の「この端末の保管庫を使う」で置き換えられたか、別の保管庫に置き換わっていた。
+ *            写しを取って、その内容にした
+ */
+export type AbsorbNote = "recovered" | "old-password" | "replaced";
+
 /** 統合の前などに取っておく、暗号化済みの写し */
 export interface VaultSnapshot {
   bytes: ArrayBuffer;
@@ -119,6 +128,11 @@ export const store = {
   },
   loadSnapshots: async () =>
     (await run<VaultSnapshot[] | undefined>("readonly", (s) => s.get("snapshots"))) ?? [],
+  loadNotice: () => run<AbsorbNote | undefined>("readonly", (s) => s.get("notice")),
+  async saveNotice(v: AbsorbNote | null): Promise<void> {
+    if (v) await run("readwrite", (s) => s.put(v, "notice"));
+    else await run("readwrite", (s) => s.delete("notice"));
+  },
   loadQuick: () => run<QuickUnlockData | undefined>("readonly", (s) => s.get("quick-unlock")),
   saveQuick: (v: QuickUnlockData) => run("readwrite", (s) => s.put(v, "quick-unlock")),
   deleteQuick: () => run("readwrite", (s) => s.delete("quick-unlock")),

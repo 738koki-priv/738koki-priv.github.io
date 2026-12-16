@@ -2,7 +2,7 @@
 
 1人で使うパスワード管理アプリ（PWA）です。データは KDBX4 形式で端末内に暗号化して保存し、KeePassXC でも開けます。
 
-仕様の M1〜M5 を実装しています。**本物のデータを入れる前に、セキュリティレビューを受けてください**（[対象と観点](docs/security-review.md)）。
+仕様の M1〜M5 を実装しています。**レビューの指摘（0.6.0）を直した後、もう一度レビューを受けてください**（[対象と観点](docs/security-review.md)）。それまでは、本物のデータを入れないでください。
 
 使い方は[利用者向けの手引き](docs/guide.md)にあります。
 
@@ -68,4 +68,4 @@ npm audit
 - [利用者向けの手引き](docs/guide.md)
 - [判断の記録](docs/decisions.md)：仕様から外れた点と、補った点
 - [セキュリティレビューの手引き](docs/security-review.md)
-- 実機の確認項目：`docs/checklist-m1.md` 〜 `checklist-m5.md`
+- 実機の確認項目：`docs/checklist-m1.md` 〜 `checklist-m6.md`

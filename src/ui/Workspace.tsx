@@ -18,6 +18,7 @@ import { QuickRegister } from "./QuickRegister";
 import { DriveAsk } from "./DriveAsk";
 import { useSync } from "./services";
 import { SettingsPane } from "./SettingsPane";
+import { SyncNotice } from "./SyncNotice";
 import { SyncStatus } from "./SyncStatus";
 import shared from "./shared.module.css";
 import s from "./Workspace.module.css";
@@ -45,7 +46,7 @@ function accepts(f: Filter, item: ItemSummary): boolean {
 export function Workspace({ snap }: { snap: SessionSnapshot }) {
   const { session, settings, updateSettings } = useApp();
   const view = useView();
-  const { ask } = useSync();
+  const { ask, notice } = useSync();
   const [query, setQuery] = useState("");
   const [chosen, setFilter] = useState<Filter>(ALL);
   const search = useRef<HTMLInputElement>(null);
@@ -264,6 +265,11 @@ export function Workspace({ snap }: { snap: SessionSnapshot }) {
             </label>
           </div>
         </header>
+        {notice && (
+          <section className={s.prompt} aria-label="同期の知らせ">
+            <SyncNotice notice={notice} />
+          </section>
+        )}
         {ask && view.view !== "settings" && (
           <section className={s.prompt} aria-label="Google Drive との同期">
             <DriveAsk key={ask.kind} ask={ask} />

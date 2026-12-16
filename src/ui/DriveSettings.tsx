@@ -5,7 +5,7 @@ import { DriveAsk } from "./DriveAsk";
 import { formatDateTime } from "./format";
 import { Icon } from "./Icon";
 import { errorMessage } from "./messages";
-import { DRIVE_ERRORS, connectDrive, connectMessage, sync, useSync } from "./services";
+import { connectDrive, connectMessage, sync, syncErrorMessage, useSync } from "./services";
 import shared from "./shared.module.css";
 import s from "./Pane.module.css";
 
@@ -54,7 +54,7 @@ export function DriveSettings({ snap }: { snap: SessionSnapshot }) {
       {state.error && !state.ask && (
         <p className={shared.error} role="alert">
           <Icon name="alert" size={18} />
-          {DRIVE_ERRORS[state.error]}
+          {syncErrorMessage(state)}
         </p>
       )}
       {snap.sync && <p className={s.note}>最終同期：{formatDateTime(snap.sync.syncedAt)}</p>}

@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { MASTER_MIN, MASTER_RECOMMENDED, checkMasterPassword } from "../core/unlock/master-password";
+import { VaultError } from "../core/errors";
 import { useApp } from "./context";
 import { isIPhone } from "./device";
 import { Icon, Keyhole } from "./Icon";
 import { errorMessage } from "./messages";
 import { PasswordInput } from "./PasswordInput";
 import { SecretText } from "./SecretText";
-import { FilePicker } from "./FilePicker";
+import { FilePicker, isTooLarge } from "./FilePicker";
 import { SetupDrive } from "./SetupDrive";
 import { isDriveConfigured } from "../config";
 import s from "./Gate.module.css";
@@ -203,7 +204,15 @@ export function SetupScreen({ resumeDrive, notice }: Props) {
               このアプリのバックアップや、KeePassXC
               で作ったファイルを読み込みます。元のファイルは変わりません。
             </p>
-            <FilePicker file={file} onPick={setFile} className={s.ghost} />
+            <FilePicker
+              file={file}
+              onPick={(f) => {
+                const refused = isTooLarge(f);
+                setFile(refused ? null : f);
+                setError(refused ? errorMessage(new VaultError("too-large")) : null);
+              }}
+              className={s.ghost}
+            />
             <PasswordInput
               label="そのファイルのマスターパスワード"
               value={password}

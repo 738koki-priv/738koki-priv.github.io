@@ -13,8 +13,29 @@ import { runArgon2 } from "./argon2";
 export const KDF_DEFAULT = { memoryMiB: 128, iterations: 6, parallelism: 2 } as const;
 /** 仕様の下限。 */
 const KDF_MINIMUM = { memoryMiB: 64, iterations: 2 } as const;
-/** 取り込むファイルが要求できるメモリの上限。巨大な値でタブを落とされないようにする。 */
-const KDF_MAX_MEMORY_MIB = 1024;
+/**
+ * ファイルが要求できる鍵導出の上限。ヘッダーは鍵がなくても書けるため、Drive のファイルを
+ * 差し替えられる相手は、ここを自由に細工できる。超えるものは、鍵導出を始める前に断る。
+ */
+export const KDF_LIMITS = {
+  memoryMiB: 1024,
+  iterations: 1000,
+  /** 計算量にはほとんど効かない。KeePassXC はコア数を既定にするので、多コアの PC で作ったファイルも通す */
+  parallelism: 256,
+  /** メモリ（MiB）× 反復。標準（128 × 6 = 768）の約 21 倍まで。iPhone で 10 秒ほど */
+  cost: 16_384,
+  /** AES-KDF の回数。KeePass 系の「1秒」設定で届く範囲まで */
+  aesRounds: 100_000_000,
+} as const;
+/** 保管庫ファイルの大きさの上限 */
+export const MAX_VAULT_BYTES = 32 * 1024 * 1024;
+
+/**
+ * ファイルの出どころ。
+ *  device: この端末に保存してあるもの / file: 利用者が選んだファイル（KeePass 系の古い形式も受け付ける）
+ *  drive: Drive から届いたもの（このアプリが書く形式だけを受け付ける）
+ */
+export type VaultSource = "device" | "file" | "drive";
 
 const MIB = 1024 * 1024;
 const { ValueType } = kdbxweb.VarDictionary;
@@ -23,7 +44,13 @@ const { KdfId } = kdbxweb.Consts;
 kdbxweb.CryptoEngine.setArgon2Impl(
   async (password, salt, memory, iterations, length, parallelism, type, version) => {
     if (version !== 0x13) throw new VaultError("unsupported", "argon2 version");
-    if (memory > KDF_MAX_MEMORY_MIB * 1024) throw new VaultError("unsupported", "argon2 memory");
+    if (
+      memory > KDF_LIMITS.memoryMiB * 1024 ||
+      iterations > KDF_LIMITS.iterations ||
+      parallelism > KDF_LIMITS.parallelism ||
+      (memory / 1024) * iterations > KDF_LIMITS.cost
+    )
+      throw new VaultError("unsupported", "argon2 cost");
     const hash = await runArgon2({
       password: new Uint8Array(password),
       salt: new Uint8Array(salt),
@@ -36,6 +63,62 @@ kdbxweb.CryptoEngine.setArgon2Impl(
     return hash.slice().buffer;
   },
 );
+
+/**
+ * 資格情報を使う前に、ヘッダーだけを読んで確かめる。
+ * kdbxweb と同じ読み取り処理を使う（別の読み方をすると、検査と本番で解釈がずれるおそれがある）。
+ */
+export function inspectHeader(bytes: ArrayBuffer, source: VaultSource): void {
+  if (bytes.byteLength > MAX_VAULT_BYTES) throw new VaultError("too-large");
+  let header: kdbxweb.KdbxHeader;
+  try {
+    const context = new kdbxweb.KdbxContext({ kdbx: new kdbxweb.Kdbx() });
+    header = kdbxweb.KdbxHeader.read(new kdbxweb.BinaryStream(bytes), context);
+  } catch (e) {
+    const codes = kdbxweb.Consts.ErrorCodes;
+    if (e instanceof kdbxweb.KdbxError && e.code === codes.BadSignature) throw new VaultError("not-kdbx");
+    if (e instanceof kdbxweb.KdbxError && e.code === codes.InvalidVersion)
+      throw new VaultError("unsupported");
+    throw new VaultError("corrupt");
+  }
+  const refuse = (why: string): never => {
+    throw new VaultError("unsupported", why);
+  };
+  const inRange = (n: number, max: number) => Number.isSafeInteger(n) && n >= 1 && n <= max;
+
+  if (header.versionMajor !== 4) {
+    if (source === "drive") refuse("format");
+    if (!inRange(header.keyEncryptionRounds ?? 0, KDF_LIMITS.aesRounds)) refuse("aes rounds");
+    return;
+  }
+  const p = header.kdfParameters;
+  const uuid = p?.get("$UUID");
+  if (!p || !(uuid instanceof ArrayBuffer)) throw new VaultError("corrupt");
+  const num = (key: string): number => {
+    const v = p.get(key);
+    try {
+      return v instanceof kdbxweb.Int64 ? v.value : typeof v === "number" ? v : NaN;
+    } catch {
+      return NaN; // kdbxweb が扱えないほど大きい
+    }
+  };
+  const id = kdbxweb.ByteUtils.bytesToBase64(uuid);
+  if (id === KdfId.Aes) {
+    if (source === "drive") refuse("kdf");
+    if (!inRange(num("R"), KDF_LIMITS.aesRounds)) refuse("aes rounds");
+    return;
+  }
+  if (id !== KdfId.Argon2id && id !== KdfId.Argon2d) refuse("kdf");
+  const memoryMiB = num("M") / MIB;
+  const iterations = num("I");
+  if (
+    !(memoryMiB > 0 && memoryMiB <= KDF_LIMITS.memoryMiB) ||
+    !inRange(iterations, KDF_LIMITS.iterations) ||
+    !inRange(num("P"), KDF_LIMITS.parallelism) ||
+    memoryMiB * iterations > KDF_LIMITS.cost
+  )
+    refuse("argon2 cost");
+}
 
 /*
  * kdbxweb 2.1.1 の読み込みで値が変わる2点を補正する（docs/decisions.md D-03）。

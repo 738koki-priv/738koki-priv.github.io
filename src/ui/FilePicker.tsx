@@ -1,4 +1,8 @@
 import { useRef } from "react";
+import { MAX_VAULT_BYTES } from "../core/vault/engine";
+
+/** 大きすぎる .kdbx を、読み込む前に見分ける。 */
+export const isTooLarge = (file: File | null): boolean => !!file && file.size > MAX_VAULT_BYTES;
 
 interface Props {
   file: File | null;

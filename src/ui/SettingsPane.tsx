@@ -1,15 +1,16 @@
 import { useState, type ReactNode } from "react";
 import { config, isDriveConfigured } from "../config";
+import { VaultError } from "../core/errors";
 import { KDF_DEFAULT, measureKdf } from "../core/vault/engine";
 import type { SessionSnapshot } from "../core/session/session";
 import type { Settings } from "../core/storage/store";
 import { useApp } from "./context";
 import { DriveSettings } from "./DriveSettings";
-import { FilePicker } from "./FilePicker";
+import { FilePicker, isTooLarge } from "./FilePicker";
 import { formatDateTime } from "./format";
 import { Icon } from "./Icon";
 import { quickName } from "./device";
-import { errorMessage } from "./messages";
+import { MASTER_FOLLOWED, errorMessage } from "./messages";
 import { nav } from "./nav";
 import { PasswordInput } from "./PasswordInput";
 import { QuickRegister } from "./QuickRegister";
@@ -316,7 +317,7 @@ function Restore({ count, linked }: { count: number; linked: boolean }) {
     if (!file || !password || busy) return;
     const ok = await confirm({
       title: "いまの保管庫を置き換えますか",
-      body: `いまの${count}件の項目は、「${file.name}」の内容に置き換わります。必要なら先に書き出してください。${linked ? "Google Drive との同期は止まります。つなぎ直すときに、どちらを使うか選べます。" : ""}`,
+      body: `いまの${count}件の項目は、「${file.name}」の内容に置き換わります。マスターパスワードは、いまのまま変わりません。必要なら先に書き出してください。${linked ? "Google Drive との同期は止まります。つなぎ直すときに、どちらを使うか選べます。" : ""}`,
       action: "置き換える",
       danger: true,
     });
@@ -325,7 +326,9 @@ function Restore({ count, linked }: { count: number; linked: boolean }) {
     setError(null);
     try {
       const result = await session.importFile(await file.arrayBuffer(), password);
-      toast({ text: `${result.count}件の項目を読み込みました` });
+      toast({
+        text: `${result.count}件の項目を読み込みました${result.master === "file" ? MASTER_FOLLOWED : ""}`,
+      });
       setFile(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -341,8 +344,9 @@ function Restore({ count, linked }: { count: number; linked: boolean }) {
         key={file ? "picked" : "empty"}
         file={file}
         onPick={(f) => {
-          setFile(f);
-          setError(null);
+          const refused = isTooLarge(f);
+          setFile(refused ? null : f);
+          setError(refused ? errorMessage(new VaultError("too-large")) : null);
         }}
         className={shared.button}
         label="バックアップから復元"
