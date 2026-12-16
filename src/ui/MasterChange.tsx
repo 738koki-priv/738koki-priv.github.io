@@ -4,6 +4,7 @@ import { useApp } from "./context";
 import { Icon } from "./Icon";
 import { errorMessage } from "./messages";
 import { PasswordInput } from "./PasswordInput";
+import { connectDrive, connectMessage, sync } from "./services";
 import shared from "./shared.module.css";
 import s from "./Pane.module.css";
 
@@ -36,7 +37,16 @@ export function MasterChange({ linked }: { linked: boolean }) {
       await session.changeMaster(current, next);
       updateSettings({ quickPromptClosed: false });
       close();
-      toast({ text: "マスターパスワードを変更しました" });
+      if (linked && !sync.getSnapshot().connected) {
+        toast({
+          text: "変更しました。Drive につなぐと、ほかの端末にも反映されます",
+          action: {
+            label: "つなぐ",
+            run: () =>
+              void connectDrive().catch((e: unknown) => toast({ text: connectMessage(e), tone: "error" })),
+          },
+        });
+      } else toast({ text: "マスターパスワードを変更しました" });
     } catch (e) {
       setError(errorMessage(e));
     } finally {
