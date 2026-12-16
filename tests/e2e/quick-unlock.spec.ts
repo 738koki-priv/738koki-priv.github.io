@@ -41,9 +41,20 @@ test("登録、解錠、再読み込み後の解錠", async ({ page }) => {
   await expect(page.getByRole("button", { name: "登録する", exact: true })).toHaveCount(0);
   expect((await cdp.send("WebAuthn.getCredentials", { authenticatorId: id })).credentials).toHaveLength(1);
 
+  // ほかの端末（QR コード）に頼らず、この端末のパスキーだけを求める
+  await page.evaluate(() => {
+    const original = navigator.credentials.get.bind(navigator.credentials);
+    navigator.credentials.get = (o) => {
+      document.documentElement.dataset["asked"] = JSON.stringify(
+        o?.publicKey?.allowCredentials?.map((c) => c.transports),
+      );
+      return original(o);
+    };
+  });
   await lock(page);
   await quickButton(page).click();
   await expect(empty(page)).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-asked", '[["internal"]]');
 
   await page.reload();
   await quickButton(page).click();

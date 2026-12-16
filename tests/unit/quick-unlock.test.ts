@@ -110,6 +110,10 @@ describe("Session のクイック解錠", () => {
     expect(s.getSnapshot().quick).toBeNull();
     await s.finishQuick(pending!);
     expect(s.getSnapshot().quick).not.toBeNull();
+    s.cancelQuick(pending!); // 登録が済んだ後の片付けで、使うパスキーを消さない
+    expect(forget).not.toHaveBeenCalled();
+    s.cancelQuick({ ...pending!, credentialId: bytes(201, 16).buffer });
+    expect(forget).toHaveBeenCalledOnce();
     await s.lock();
   });
 

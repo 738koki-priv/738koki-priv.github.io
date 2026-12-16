@@ -73,7 +73,8 @@ export async function evaluatePrf(
     navigator.credentials.get({
       publicKey: {
         challenge: random(32),
-        allowCredentials: [{ type: "public-key", id: credentialId }],
+        // この端末の中のパスキーだけを使う。指定しないと、スマホで読み取る QR コードを出すブラウザがある
+        allowCredentials: [{ type: "public-key", id: credentialId, transports: ["internal"] }],
         userVerification: "required",
         timeout: TIMEOUT_MS,
         extensions: { prf: { eval: { first: prfSalt } } },

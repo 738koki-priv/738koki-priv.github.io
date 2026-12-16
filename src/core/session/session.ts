@@ -166,7 +166,11 @@ export class Session {
     }
   }
 
-  cancelQuick = (pending: PendingQuick): void => forgetPasskey(pending.credentialId);
+  /** 作りかけのパスキーを片付ける。すでに登録が済んだものは消さない。 */
+  cancelQuick(pending: PendingQuick): void {
+    if (this.quickData && sameBytes(this.quickData.credentialId, pending.credentialId)) return;
+    forgetPasskey(pending.credentialId);
+  }
 
   /** クイック解錠を解除する。保管庫とマスターパスワードには影響しない。 */
   async dropQuick(): Promise<void> {
