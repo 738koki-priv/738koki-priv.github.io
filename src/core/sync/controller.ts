@@ -51,7 +51,9 @@ export class SyncController {
       const changed =
         now.phase === "unlocked" && now.saveState === "saved" && now.sync?.pending && now !== before;
       const unlinked = before.sync && !now.sync;
+      const erased = before.phase === "unlocked" && now.phase === "setup";
       before = now;
+      if (erased) this.dropToken(); // 端末のデータを消したら、接続も残さない
       if (unlinked) this.set({ status: "idle", error: null, ask: null });
       if (opened && this.validToken() && !now.sync) void this.look();
       else if (opened || (changed && !this.running)) void this.sync();

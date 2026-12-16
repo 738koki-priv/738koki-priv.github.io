@@ -13,6 +13,8 @@
   background: transparent;
   font-weight: 600;
   white-space: nowrap;
+  color: inherit;
+  text-decoration: none;
 }
 @media (hover: hover) {
   .button:hover:not(:disabled),

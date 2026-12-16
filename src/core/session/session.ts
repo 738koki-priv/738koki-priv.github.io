@@ -300,6 +300,9 @@ export class Session {
     await this.saving;
     this.vault?.dispose();
     this.vault = null;
+    this.previousHash?.fill(0);
+    this.previousHash = null;
+    this.masterAt = 0;
     const quick = this.quickData;
     await store.clear();
     this.linkData = null;

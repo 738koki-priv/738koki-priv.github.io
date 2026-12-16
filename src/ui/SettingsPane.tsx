@@ -212,6 +212,10 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
         </Section>
 
         <Section title="情報">
+          <a className={shared.button} href={config.guideUrl} target="_blank" rel="noopener noreferrer">
+            <Icon name="open" size={18} />
+            使い方の手引き
+          </a>
           <dl className={s.meta}>
             <div>
               <dt>バージョン</dt>
