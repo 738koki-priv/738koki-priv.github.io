@@ -46,7 +46,7 @@ export function LockScreen() {
   };
 
   const reason = quickBlocked
-    ? "本人確認が3回続けて完了しなかったため、マスターパスワードで開いてください。"
+    ? "本人確認が3回続けて完了しなかったため、マスターパスワードで開いてください。何度も起きるときは、設定から登録し直してください。"
     : expired
       ? `忘れないように、${settings.masterEveryDays}日に一度はマスターパスワードで開きます。`
       : null;

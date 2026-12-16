@@ -47,7 +47,7 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
 
   const dropQuick = async () => {
     const ok = await confirm({
-      title: `${quickName} での解錠をやめますか`,
+      title: `${quickName} でのロック解除をやめますか`,
       body: "次からはマスターパスワードで開きます。この設定画面からいつでも登録し直せます。",
       action: "解除する",
     });
@@ -99,7 +99,7 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
           <Restore count={snap.items.length} />
         </Section>
 
-        <Section title="解錠">
+        <Section title="ロック解除">
           {!snap.quickSupported ? (
             <p className={s.note}>
               この環境では生体認証や PIN を使えないため、マスターパスワードで開きます。
