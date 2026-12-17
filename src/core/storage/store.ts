@@ -113,9 +113,11 @@ export const store = {
     const saved = await run<StoredVault | undefined>("readonly", (s) => s.get("vault"));
     return saved && { ...saved, rev: saved.rev ?? 0 };
   },
-  /** 保管庫とつながりを、片方だけ書かれることのないように1回で書き込む。 */
-  saveVault: (v: StoredVault, link?: SyncLink) =>
+  /** 保管庫、つながり、同期の知らせを、どれかだけ書かれることのないように1回で書き込む。 */
+  saveVault: (v: StoredVault, link?: SyncLink, note?: AbsorbNote | null) =>
     run("readwrite", (s) => {
+      if (note) s.put(note, "notice");
+      else if (note === null) s.delete("notice");
       if (link) s.put(link, "sync");
       return s.put(v, "vault");
     }),

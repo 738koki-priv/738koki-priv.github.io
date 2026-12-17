@@ -3,7 +3,7 @@ import { VaultError } from "../errors";
 import { wipe } from "../unlock/master-password";
 import {
   applyDefaultKdf,
-  inspectHeader,
+  loadKdbx,
   kdbxweb,
   readKdf,
   stripIllegalXmlChars,
@@ -159,8 +159,7 @@ export class Vault {
   ): Promise<Vault> {
     let db: kdbxweb.Kdbx;
     try {
-      inspectHeader(bytes, source);
-      db = await kdbxweb.Kdbx.load(bytes, credentials);
+      db = await loadKdbx(bytes, credentials, source);
     } catch (e) {
       wipe(credentials.passwordHash);
       throw toVaultError(e);
@@ -426,11 +425,17 @@ export class Vault {
    * ほかの端末で変わった保管庫を取り込む。どちらの変更も残す。
    * 同じ項目を両方で編集していたら、新しいほうを採り、古いほうは履歴に入れる。
    * もとが別々の保管庫なら、相手の項目を足す。
-   * 消した記録は、日時によらず編集より優先され、履歴も残らない。信用できない相手のものは ignoreDeletions で外す。
+   * untrusted は、やめたパスワードで開いた正本。それを知る相手が細工したものかもしれないので、項目とグループだけを取り込む。
+   *  - 消した記録は受け取らない。日時によらず編集より優先され、履歴も残らないため
+   *  - Meta（やめたパスワードの記録、置き換えの印、パスワードの変更日時、ごみ箱の指定、履歴の件数など）は手元のまま。
+   *    kdbxweb は日時の新しいほうを採るので、受け取ると、相手が未来の日時で記録を打ち消せる
    */
-  merge(other: Vault, { ignoreDeletions = false } = {}): void {
+  merge(other: Vault, { untrusted = false } = {}): void {
     if (!this.sharesOrigin(other)) return this.include(other);
-    if (ignoreDeletions) other.db.deletedObjects = [];
+    if (untrusted) {
+      other.db.deletedObjects = [];
+      other.db.meta = this.db.meta; // 自分自身との統合になり、何も変わらない。other はこの後使わない
+    }
     const root = this.db.getDefaultGroup();
     // ファイルから読んだ側は秒までしか持たない。手元も秒にそろえないと、同じ版が別物に見える
     for (const entry of root.allEntries()) for (const e of [entry, ...entry.history]) truncateTimes(e);
@@ -495,13 +500,17 @@ export class Vault {
     }
     // やめたパスワードの記録と、置き換えの印も、内容に数える
     const marks = [...other.retiredKeys(), ...other.keysWith(RESET_PREFIX)];
-    return marks.every((key) => this.db.meta.customData.has(key));
+    return marks.every((key) => this.hasMark(key));
   }
 
   /* ---------- 利用者による置き換えの印 ---------- */
 
   private keysWith(prefix: string): string[] {
-    return [...this.db.meta.customData.keys()].filter((key) => key.startsWith(prefix));
+    return [...this.db.meta.customData.keys()].filter((key) => key.startsWith(prefix) && this.hasMark(key));
+  }
+  /** 値が空の印は、保存すると消えるので、ないものとして扱う */
+  private hasMark(key: string): boolean {
+    return !!this.db.meta.customData.get(key)?.value;
   }
 
   /** これから正本を、この保管庫の内容で置き換える。ほかの端末が、置き換えとして受け取れるようにする。 */
@@ -512,7 +521,7 @@ export class Vault {
 
   /** other がまだ知らない置き換えの印を、この保管庫が持っているか */
   hasResetUnknownTo(other: Vault): boolean {
-    return this.keysWith(RESET_PREFIX).some((key) => !other.db.meta.customData.has(key));
+    return this.keysWith(RESET_PREFIX).some((key) => !other.hasMark(key));
   }
 
   /* ---------- やめたマスターパスワード ---------- */
@@ -528,7 +537,7 @@ export class Vault {
 
   /** hash が、この保管庫でやめたパスワードのものか */
   async isRetired(hash: Uint8Array): Promise<boolean> {
-    return this.db.meta.customData.has(await retiredKeyName(hash));
+    return this.hasMark(await retiredKeyName(hash));
   }
 
   /** もとが別の保管庫の項目を足す。内容がまったく同じものは足さない。ごみ箱は対象にしない。 */
@@ -554,7 +563,7 @@ export class Vault {
     let added = false;
     for (const key of other.retiredKeys()) {
       const item = other.db.meta.customData.get(key);
-      if (!item || this.db.meta.customData.has(key)) continue;
+      if (!item || this.hasMark(key)) continue;
       this.db.meta.customData.set(key, { ...item });
       added = true;
     }
