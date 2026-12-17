@@ -5,8 +5,11 @@ import type { AccessToken } from "./oauth";
 const FILES = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 const FIELDS = "id,name,headRevisionId,modifiedTime,size,trashed";
+const ABOUT = "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)";
 const MIME = "application/octet-stream";
+const FOLDER_MIME = "application/vnd.google-apps.folder";
 const TIMEOUT_MS = 60_000;
+const ABOUT_TIMEOUT_MS = 10_000;
 
 /**
  * auth: 再接続が必要 / missing: ファイルがないか見えない / retry: 待てば直る見込み / refused: 待っても直らない
@@ -78,12 +81,47 @@ export class DriveClient {
     }
   }
 
+  /** 接続しているアカウントのメールアドレス。 */
+  async account(): Promise<string | null> {
+    const res = await this.request(ABOUT, {}, ABOUT_TIMEOUT_MS);
+    const { user } = (await res.json()) as { user?: { emailAddress?: string } };
+    return user?.emailAddress ?? null;
+  }
+
+  /**
+   * 専用のフォルダの ID。なければ作る。名前や場所は見ないので、Drive の画面で変えても同じものを使い続ける。
+   * 目印の値が保管庫と違うため、find の候補には混ざらない。
+   */
+  private async folder(): Promise<string> {
+    const params = new URLSearchParams({
+      q: "appProperties has { key='vaultApp' and value='folder' } and trashed=false",
+      fields: "files(id)",
+      orderBy: "modifiedTime desc",
+      pageSize: "1",
+    });
+    const found = (await (await this.request(`${FILES}?${params}`)).json()) as { files: { id: string }[] };
+    if (found.files[0]) return found.files[0].id;
+    const res = await this.request(`${FILES}?fields=id`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=UTF-8" },
+      body: JSON.stringify({
+        name: config.driveFolderName,
+        mimeType: FOLDER_MIME,
+        appProperties: { vaultApp: "folder" },
+      }),
+    });
+    return ((await res.json()) as { id: string }).id;
+  }
+
+  /** 保管庫を、専用のフォルダの中に新しく置く。 */
   async create(bytes: ArrayBuffer): Promise<DriveFile> {
+    const folder = await this.folder();
     const boundary = `vault-${crypto.randomUUID()}`;
     const metadata = JSON.stringify({
       name: config.vaultFileName,
       mimeType: MIME,
       appProperties: { vaultApp: "1" },
+      parents: [folder],
     });
     const body = new Blob([
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n`,
@@ -108,7 +146,7 @@ export class DriveClient {
     return toFile((await res.json()) as RawFile);
   }
 
-  private async request(url: string, init: RequestInit = {}): Promise<Response> {
+  private async request(url: string, init: RequestInit = {}, timeoutMs = TIMEOUT_MS): Promise<Response> {
     const token = this.token();
     if (!token) throw new DriveError("auth");
     let res: Response;
@@ -118,7 +156,7 @@ export class DriveClient {
         headers: { ...init.headers, Authorization: `Bearer ${token.value}` },
         cache: "no-store",
         credentials: "omit",
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
       throw new DriveError("retry"); // オフライン、時間切れ

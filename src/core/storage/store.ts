@@ -20,6 +20,8 @@ export interface SyncLink {
   /** 正本と同じ内容になった時点の StoredVault.rev */
   syncedRev: number;
   syncedAt: number;
+  /** 同期できた Google アカウントのメールアドレス。自動の再接続で、どのアカウントかを伝えるために使う */
+  account?: string;
 }
 
 /**
@@ -50,6 +52,8 @@ export interface Settings {
   masterEveryDays: 7 | 30 | 90;
   /** クイック解錠の案内を「あとで」で閉じた */
   quickPromptClosed: boolean;
+  /** ロック中に、Drive へ自動でつなぎ直す */
+  autoReconnect: boolean;
   /** パスワード生成で前回選んだ条件 */
   generator: GeneratorOptions;
   theme: "system" | "light" | "dark";
@@ -62,6 +66,7 @@ export const DEFAULT_SETTINGS: Settings = {
   clipboardSeconds: 30,
   masterEveryDays: 30,
   quickPromptClosed: false,
+  autoReconnect: true,
   generator: DEFAULT_GENERATOR,
   theme: "system",
   sort: "name",
@@ -133,6 +138,10 @@ export const store = {
     if (v) await run("readwrite", (s) => s.put(v, "notice"));
     else await run("readwrite", (s) => s.delete("notice"));
   },
+  /** 自動の再接続を止めているか。トークンを受け取れたら外す */
+  loadReconnectHalted: async () =>
+    (await run<boolean | undefined>("readonly", (s) => s.get("reconnect-halted"))) ?? false,
+  saveReconnectHalted: (v: boolean) => run("readwrite", (s) => s.put(v, "reconnect-halted")),
   loadQuick: () => run<QuickUnlockData | undefined>("readonly", (s) => s.get("quick-unlock")),
   saveQuick: (v: QuickUnlockData) => run("readwrite", (s) => s.put(v, "quick-unlock")),
   deleteQuick: () => run("readwrite", (s) => s.delete("quick-unlock")),

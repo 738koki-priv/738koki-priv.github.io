@@ -1,10 +1,11 @@
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { needsMasterPassword } from "../core/unlock/quick-unlock";
 import { useApp } from "./context";
 import { quickName } from "./device";
 import { Icon, Keyhole } from "./Icon";
 import { errorMessage } from "./messages";
 import { PasswordInput } from "./PasswordInput";
+import { reconnect } from "./services";
 import s from "./Gate.module.css";
 
 const canAutoFocus = window.matchMedia("(pointer: fine)").matches;
@@ -21,12 +22,20 @@ export function LockScreen({ notice }: { notice: string | null }) {
   const [wantsMaster, setWantsMaster] = useState(false);
   const input = useRef<HTMLInputElement>(null);
 
+  // 入力や解錠の途中で、自動の再接続のために画面を作り直さない
+  const engaged = busy || password !== "";
+  useEffect(() => {
+    reconnect.hold(engaged);
+    return () => reconnect.hold(false);
+  }, [engaged]);
+
   const expired = !!quick && needsMasterPassword(quick, settings.masterEveryDays);
   const quickReady = !!quick && quickSupported && !quickBlocked && !expired;
   const showQuick = quickReady && !wantsMaster;
 
   const unlock = async (open: () => Promise<void>, after?: () => void) => {
     if (busy) return;
+    reconnect.hold(true); // 開いている途中で、画面を移さない
     setBusy(true);
     setError(null);
     try {

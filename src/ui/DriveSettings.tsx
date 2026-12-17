@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { SessionSnapshot } from "../core/session/session";
 import { useApp } from "./context";
 import { DriveAsk } from "./DriveAsk";
@@ -14,14 +14,17 @@ export function DriveSettings({ snap }: { snap: SessionSnapshot }) {
   const state = useSync();
   const [busy, setBusy] = useState(false);
 
+  // Google の画面を閉じてしまったときのため、待っている間も押し直せる。状態を戻すのは、最後に押した分だけ
+  const latest = useRef(0);
   const connect = async () => {
+    const mine = ++latest.current;
     setBusy(true);
     try {
       await connectDrive();
     } catch (e) {
       toast({ text: connectMessage(e), tone: "error" });
     } finally {
-      setBusy(false);
+      if (mine === latest.current) setBusy(false);
     }
   };
   const disconnect = async () => {
@@ -58,11 +61,16 @@ export function DriveSettings({ snap }: { snap: SessionSnapshot }) {
         </p>
       )}
       {snap.sync && <p className={s.note}>最終同期：{formatDateTime(snap.sync.syncedAt)}</p>}
+      {busy && (
+        <p className={s.note} role="status">
+          Google の画面で続けてください。
+        </p>
+      )}
       <div className={s.rowButtons}>
         {!state.connected && (
-          <button type="button" className={shared.primary} disabled={busy} onClick={() => void connect()}>
+          <button type="button" className={shared.primary} onClick={() => void connect()}>
             {busy
-              ? "Google の画面で続けてください"
+              ? "Google の画面をもう一度開く"
               : snap.sync
                 ? "Drive につなぎ直す"
                 : "Google Drive につなぐ"}

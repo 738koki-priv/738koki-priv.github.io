@@ -7,6 +7,14 @@ interface FakeFile {
   trashed: boolean;
   appProperties: Record<string, string>;
   bytes: Uint8Array;
+  parents?: string[];
+}
+interface FakeFolder {
+  id: string;
+  name: string;
+  mimeType: string;
+  trashed: boolean;
+  appProperties: Record<string, string>;
 }
 interface Reply {
   status: number;
@@ -15,6 +23,11 @@ interface Reply {
 
 export class FakeDrive {
   files = new Map<string, FakeFile>();
+  /** フォルダ。files とは別に持つ */
+  folders = new Map<string, FakeFolder>();
+  /** about が返すアカウント。null なら失敗させる。問い合わせは log に残さず、回数だけを数える */
+  account: string | null = "me@example.com";
+  abouts = 0;
   /** 有効なトークン。ほかは 401 になる */
   tokens = new Set(["token-1"]);
   log: string[] = [];
@@ -43,6 +56,11 @@ export class FakeDrive {
     const url = new URL(href);
     const upload = url.pathname.startsWith("/upload/");
     const id = /\/files\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (url.pathname === "/drive/v3/about") {
+      this.abouts++;
+      const ok = this.account && this.tokens.has(auth?.replace("Bearer ", "") ?? "");
+      return ok ? json({ user: { emailAddress: this.account } }) : { status: 403, body: "{}" };
+    }
     this.log.push(`${method} ${upload ? "upload" : url.searchParams.get("alt") ? "media" : "meta"}`);
     await this.before?.(method, url.pathname);
     const failure = this.failures.shift();
@@ -52,6 +70,12 @@ export class FakeDrive {
 
     if (!id && method === "GET") {
       const q = url.searchParams.get("q");
+      if (q === "appProperties has { key='vaultApp' and value='folder' } and trashed=false") {
+        const found = [...this.folders.values()].filter(
+          (f) => !f.trashed && f.appProperties["vaultApp"] === "folder",
+        );
+        return json({ files: found.map((f) => ({ id: f.id })) });
+      }
       if (q !== "appProperties has { key='vaultApp' and value='1' } and trashed=false")
         return { status: 400, body: q ?? "" };
       const list = [...this.files.values()].filter((f) => !f.trashed && f.appProperties["vaultApp"] === "1");
@@ -59,9 +83,17 @@ export class FakeDrive {
     }
     if (!id && method === "POST" && upload) {
       const { metadata, media } = parseMultipart(body);
+      const parents = (metadata as { parents?: string[] }).parents ?? [];
+      if (!parents.every((p) => this.folders.get(p)?.trashed === false)) return { status: 404, body: "{}" };
       const created = this.put(media);
       Object.assign(this.files.get(created)!, metadata);
       return json(meta(this.files.get(created)!));
+    }
+    if (!id && method === "POST") {
+      const given = JSON.parse(Buffer.from(body).toString("utf8")) as Omit<FakeFolder, "id" | "trashed">;
+      const created = { ...given, id: `folder-${this.folders.size + 1}`, trashed: false };
+      this.folders.set(created.id, created);
+      return json({ id: created.id });
     }
     const file = id && this.files.get(id);
     if (!file) return { status: 404, body: "{}" };

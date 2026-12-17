@@ -4,7 +4,7 @@
  */
 import { VaultError, type VaultErrorCode } from "../errors";
 import type { Session } from "../session/session";
-import type { AbsorbNote } from "../storage/store";
+import { store, type AbsorbNote } from "../storage/store";
 import { MAX_VAULT_BYTES } from "../vault/engine";
 import { DriveClient, DriveError, type DriveErrorCode, type DriveFile } from "./drive";
 import type { AccessToken } from "./oauth";
@@ -51,6 +51,8 @@ export class SyncController {
   private running: Promise<void> | null = null;
   private again = false;
   private wake: (() => void) | null = null;
+  /** このトークンで、アカウントを尋ねたときの正本。同じ正本では1回だけ尋ねる */
+  private askedFor: string | null = null;
 
   constructor(
     private readonly session: Session,
@@ -89,10 +91,14 @@ export class SyncController {
   /** 認可が済んだトークンを受け取る。トークンはメモリにだけ置く。 */
   async connect(token: AccessToken): Promise<void> {
     this.token = token;
+    this.askedFor = null;
+    // つながったので、自動の再接続をまた試みてよい
+    const resumed = store.saveReconnectHalted(false).catch(() => {});
     clearTimeout(this.tokenTimer);
     this.tokenTimer = setTimeout(() => this.dropToken(), Math.max(0, token.expiresAt - Date.now()));
     this.set({ connected: true, status: "idle", error: null, ask: null });
     const { phase, sync } = this.session.getSnapshot();
+    await resumed;
     if (phase === "locked") return; // 解錠してから続ける
     await (sync ? this.sync() : this.look());
   }
@@ -238,6 +244,7 @@ export class SyncController {
         try {
           await work();
           this.set({ status: "idle" });
+          await this.learnAccount();
           return;
         } catch (e) {
           const delay = this.delays[attempt];
@@ -269,6 +276,24 @@ export class SyncController {
     }
   }
 
+  /**
+   * 同期できたアカウントを、まだ知らなければ尋ねて覚える（D-36）。分からなくても続ける。
+   * 同期が済んでから行うので、間違ったアカウントでつないだときには覚えない。
+   */
+  private async learnAccount(): Promise<void> {
+    const link = this.session.link;
+    if (!link || link.account || this.askedFor === link.fileId || this.snapshot.ask || !this.validToken())
+      return;
+    this.askedFor = link.fileId;
+    try {
+      const account = await this.drive.account();
+      if (account && this.session.link?.fileId === link.fileId) await this.session.setAccount(account);
+    } catch {
+      // 指定なしで試みる
+    }
+    if (this.session.getSnapshot().sync?.pending) this.again = true; // 尋ねている間の変更を送る
+  }
+
   private fail(e: unknown): void {
     if (e instanceof VaultError && (e.code === "locked" || e.code === "wrong-password")) {
       // 途中でロックしたら、次に開いたときに続ける。パスワード違いは入力した画面で知らせる
@@ -281,6 +306,9 @@ export class SyncController {
       this.set({ status: "error", error: "local", detail: e instanceof VaultError ? e.code : null });
     }
   }
+
+  /** 有効なトークンを持っているか。 */
+  hasToken = (): boolean => !!this.validToken();
 
   private validToken(): AccessToken | null {
     return this.token && this.token.expiresAt > Date.now() ? this.token : null;
