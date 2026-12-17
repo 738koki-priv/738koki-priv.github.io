@@ -44,6 +44,9 @@ export interface PendingQuick {
   prfSalt: Uint8Array<ArrayBuffer>;
 }
 
+/** 知らせの重さ。大きいほど重い */
+const NOTICE_WEIGHT: Record<AbsorbNote, number> = { recovered: 1, replaced: 2, "old-password": 3 };
+
 export class Session {
   private vault: Vault | null = null;
   private snapshot: SessionSnapshot = {
@@ -429,7 +432,7 @@ export class Session {
   private async commit(bytes: ArrayBuffer, from?: SyncLink): Promise<number> {
     const savedAt = Date.now();
     const link = from && this.withAccount(from);
-    await store.saveVault({ bytes, savedAt, rev: this.rev + 1 }, link);
+    await store.saveVault({ bytes, savedAt, rev: this.rev + 1 }, link, this.note);
     this.rev += 1;
     if (link) this.linkData = link;
     return savedAt;
@@ -490,10 +493,17 @@ export class Session {
   get notice(): AbsorbNote | null {
     return this.note;
   }
-  /** 開き直しても残るように保存する。保存できなくても、いまの画面には出せるので続ける。 */
-  async setNotice(note: AbsorbNote | null): Promise<void> {
-    this.note = note;
-    await store.saveNotice(note).catch(() => {});
+  /** 利用者が知らせを閉じた。 */
+  async clearNotice(): Promise<void> {
+    this.note = null;
+    await store.saveNotice(null).catch(() => {});
+  }
+  /**
+   * 知らせを出す。まだ閉じていない、より重い知らせは残す（D-38）。
+   * 保存は、次の保管庫の書き込みと一緒に行う（commit）。必ずその前に呼ぶこと（D-39）。
+   */
+  private raiseNotice(note: AbsorbNote): void {
+    if (!this.note || NOTICE_WEIGHT[note] >= NOTICE_WEIGHT[this.note]) this.note = note;
   }
 
   /** 未保存の変更をすべて書き終える。 */
@@ -519,11 +529,10 @@ export class Session {
     how: "sync" | "combine" | "use-drive",
     password: string | undefined,
     from: { fileId: string; revision: string },
-  ): Promise<AbsorbNote | null> {
+  ): Promise<void> {
     if (!this.opened) throw new VaultError("locked");
     const remote = await this.openRemote(bytes, password);
     let passwordChanged = false;
-    let note: AbsorbNote | null = null;
     try {
       const { upgraded } = remote.adopt();
       await this.exclusive(async () => {
@@ -549,16 +558,21 @@ export class Session {
               !changed &&
               !retired &&
               (!sameOrigin || covered || remote.hasResetUnknownTo(local)));
+          const noticeBefore = this.note;
           if (replace) {
             if (how === "use-drive") {
               await store.takeSnapshot();
               this.dirty = false;
             } else if (!covered) {
               await store.takeSnapshot(); // 別の保管庫か、ほかの端末が選んだ置き換え
-              note = "replaced";
+              this.raiseNotice("replaced");
             }
             const link = { ...from, syncedRev: this.rev + 1, syncedAt: now };
-            const savedAt = await this.commit(bytes, link); // 正本と同じバイト列を、そのまま置く
+            // 正本と同じバイト列を、そのまま置く
+            const savedAt = await this.commit(bytes, link).catch((e: unknown) => {
+              this.note = noticeBefore; // 置き換えられなかった
+              throw e;
+            });
             this.set({ savedAt });
             if (!this.dirty) {
               // 資格情報が変わるなら、これまでのパスワードを、やめたものとして残す
@@ -574,12 +588,12 @@ export class Session {
               return;
             }
             // 書き込みの間に編集があった。手元に正本を統合する（置き換えてはいないので、知らせない）
-            note = null;
+            if (this.note) this.note = noticeBefore; // 書いている間に利用者が閉じたなら、閉じたまま
           } else {
             await store.takeSnapshot();
             // 未同期の変更があるときは、ふつうの統合（この端末でパスワードを変えた直後も含む）なので知らせない
-            if (!changed && retired) note = "old-password";
-            else if (!changed && how === "sync") note = "recovered";
+            if (!changed && retired) this.raiseNotice("old-password");
+            else if (!changed && how === "sync") this.raiseNotice("recovered");
           }
           if (sameOrigin) {
             // パスワードが違うとき、どちらを残すか。手元でやめたものには戻らない。
@@ -593,8 +607,8 @@ export class Session {
               local.setCredentials(await credentialsFromHash(newHash));
               passwordChanged = true;
             } else if (differs) await local.retire(newHash);
-            // やめたパスワードの正本は、それを知る相手が作ったものかもしれない。消した記録は受け取らない
-            local.merge(remote, { ignoreDeletions: retired });
+            // やめたパスワードの正本は、それを知る相手が作ったものかもしれない。項目とグループだけを取り込む
+            local.merge(remote, { untrusted: retired });
             remote.dispose();
           } else {
             // もとが別なら正本を土台にする。ほかの端末から見て、正本の項目が別物に変わらないようにするため
@@ -625,8 +639,6 @@ export class Session {
     if (passwordChanged && password !== undefined) this.masterAt = Date.now();
     // 包んであるのは前のマスターパスワードの資格情報なので、登録し直してもらう
     if (passwordChanged && this.quickData) await this.dropQuick();
-    if (note) await this.setNotice(note);
-    return note;
   }
 
   private credentialsFor(password: string | undefined) {

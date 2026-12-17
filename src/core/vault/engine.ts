@@ -5,6 +5,7 @@
 import * as kdbxweb from "kdbxweb";
 import { VaultError } from "../errors";
 import { runArgon2 } from "./argon2";
+import { inflatedSize } from "./inflate";
 
 /**
  * 標準の Argon2 パラメータ。iPhone 実機で、以前の標準（64 MiB・3回）が 0.11 秒だったため、
@@ -36,6 +37,17 @@ export const MAX_VAULT_BYTES = 32 * 1024 * 1024;
  *  drive: Drive から届いたもの（このアプリが書く形式だけを受け付ける）
  */
 export type VaultSource = "device" | "file" | "drive";
+
+/**
+ * 展開後の大きさの上限。本文と、その中で別に圧縮された添付の合計。
+ * 細工されうる Drive からのものは小さくする。この端末に保存したものまで小さくすると、
+ * 育った保管庫（1,000 件を 10 回ずつ編集して約 11 MiB）が開けなくなる。
+ */
+export const MAX_INFLATED_BYTES: Record<VaultSource, number> = {
+  drive: 8 * 1024 * 1024,
+  file: 64 * 1024 * 1024,
+  device: 64 * 1024 * 1024,
+};
 
 const MIB = 1024 * 1024;
 const { ValueType } = kdbxweb.VarDictionary;
@@ -121,6 +133,60 @@ export function inspectHeader(bytes: ArrayBuffer, source: VaultSource): void {
 }
 
 /*
+ * 展開後の大きさに上限を設ける（D-37）。展開そのものは kdbxweb に任せ、その直前で大きさだけを確かめる。
+ *  - KDBX4 の本文: 復号した結果が、そのまま展開に渡る
+ *  - KDBX3 の本文: 復号した後、ブロックをつないだ結果が、展開に渡る
+ *  - XML の中の圧縮された添付: 読み取るたびに展開される
+ * 復号は読み込みごとに1回なので、そこで残りの枠を戻す。
+ */
+interface FormatInternals {
+  kdbx: kdbxweb.Kdbx;
+  decryptData(data: ArrayBuffer, key: ArrayBuffer): Promise<ArrayBuffer>;
+}
+const format = kdbxweb.KdbxFormat.prototype as unknown as FormatInternals;
+const blocks = kdbxweb.HashedBlockTransform as { decrypt(data: ArrayBuffer): Promise<ArrayBuffer> };
+const { decryptData } = format;
+const { decrypt: joinBlocks } = blocks;
+// 差し込む先がなくなっていたら、上限が効かないまま動かさない
+if (typeof decryptData !== "function" || typeof joinBlocks !== "function")
+  throw new Error("kdbxweb internals changed");
+
+/** 読み込みごとの上限。資格情報は1回の読み込みにだけ使うので、それで見分ける */
+const inflateLimits = new WeakMap<kdbxweb.Credentials, number>();
+let inflateBudget = 0;
+const checkInflate = (gz: ArrayBuffer | Uint8Array): void => {
+  inflateBudget -= inflatedSize(new Uint8Array(gz), inflateBudget);
+};
+const isGzip = (data: ArrayBuffer): boolean => {
+  const [a, b] = new Uint8Array(data);
+  return a === 0x1f && b === 0x8b;
+};
+
+format.decryptData = async function (data, key) {
+  const plain = await decryptData.call(this, data, key);
+  inflateBudget = inflateLimits.get(this.kdbx.credentials) ?? MAX_INFLATED_BYTES.drive;
+  const { versionMajor, compression } = this.kdbx.header;
+  if (versionMajor === 4 && compression === kdbxweb.Consts.CompressionAlgorithm.GZip) checkInflate(plain);
+  return plain;
+};
+blocks.decrypt = async (data) => {
+  const body = await joinBlocks(data);
+  if (isGzip(body)) checkInflate(body); // 圧縮していない本文は XML なので、gzip の印では始まらない
+  return body;
+};
+
+/** ヘッダーを確かめ、展開後の大きさに上限を付けて読み込む。 */
+export function loadKdbx(
+  bytes: ArrayBuffer,
+  credentials: kdbxweb.Credentials,
+  source: VaultSource,
+): Promise<kdbxweb.Kdbx> {
+  inspectHeader(bytes, source);
+  inflateLimits.set(credentials, MAX_INFLATED_BYTES[source]);
+  return kdbxweb.Kdbx.load(bytes, credentials);
+}
+
+/*
  * kdbxweb 2.1.1 の読み込みで値が変わる2点を補正する（docs/decisions.md D-03）。
  *  - parse: 本文のタブ文字まで取り除いてしまう
  *  - getTags: コロンを区切りとみなし、"a:b" を2つのタグに割ってしまう
@@ -143,6 +209,20 @@ xmlUtils.getTags = (node: Node): string[] =>
     .split(/[;,]/)
     .map((t) => t.trim())
     .filter(Boolean);
+
+const { getProtectedBinary } = xmlUtils;
+xmlUtils.getProtectedBinary = (node) => {
+  const el = node as Element & { protectedValue?: unknown };
+  // 圧縮の印の読み方は kdbxweb に合わせる（保護された値と参照は展開されない）
+  if (
+    !el.protectedValue &&
+    !el.getAttribute("Ref") &&
+    el.textContent &&
+    xmlUtils.strToBoolean(el.getAttribute("Compressed"))
+  )
+    checkInflate(kdbxweb.ByteUtils.base64ToBytes(el.textContent));
+  return getProtectedBinary(node);
+};
 
 /** XML に書けない文字。1文字でも混ざると、保存したファイルが二度と開けなくなる。 */
 export function stripIllegalXmlChars(s: string): string {

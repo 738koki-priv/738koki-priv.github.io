@@ -73,3 +73,71 @@ it("端末のデータを消したら、知らせも残さない", async () => {
   expect(app.notice()).toBeNull();
   expect((await launch()).notice()).toBeNull();
 });
+
+/** 2回目のレビュー（2026-12-17）F-D・F-E の受け入れテスト。 */
+const NEW = "a brand new master password 2026";
+
+/** パスワードを変える前の版と、変えた後の古い版を用意した端末 */
+async function withOldVersions() {
+  const app = await launch();
+  await app.session.create(PASSWORD);
+  await app.sync.connect(TOKEN());
+  await app.sync.createInDrive();
+  await app.settled();
+  const [id, file] = [...drive.files.entries()][0]!;
+  const oldPassword = file.bytes.slice();
+  await app.session.changeMaster(PASSWORD, NEW);
+  await app.settled();
+  const oldContent = drive.files.get(id)!.bytes.slice();
+  app.session.saveItem(null, draft({ title: "後から入れた項目" }));
+  await app.settled();
+  const deliver = async (bytes: Uint8Array) => {
+    drive.put(bytes, id);
+    await app.sync.sync();
+    await app.settled();
+  };
+  return {
+    ...app,
+    bringOldPassword: () => deliver(oldPassword.slice()),
+    bringOldContent: () => deliver(oldContent.slice()),
+  };
+}
+
+it("重い知らせは、閉じるまで、軽い知らせで上書きされない", async () => {
+  const app = await withOldVersions();
+  await app.bringOldPassword();
+  expect(app.notice()).toBe("old-password");
+  await app.bringOldContent();
+  expect(app.notice()).toBe("old-password");
+  await app.session.lock();
+
+  const next = await launch();
+  expect(next.notice()).toBe("old-password");
+  await next.session.unlock(NEW);
+  expect(next.notice()).toBe("old-password");
+  await next.session.lock();
+});
+
+it("軽い知らせは重い知らせに上がり、閉じた後は、軽い知らせもふつうに出る", async () => {
+  const app = await withOldVersions();
+  await app.bringOldContent();
+  expect(app.notice()).toBe("recovered");
+  await app.bringOldPassword();
+  expect(app.notice()).toBe("old-password");
+  app.sync.dismissNotice();
+  expect(app.notice()).toBeNull();
+  await app.bringOldContent();
+  expect(app.notice()).toBe("recovered");
+  await app.session.lock();
+});
+
+it("知らせは、保管庫と同じ1回の書き込みで保存される", async () => {
+  const app = await withOldVersions();
+  const { store } = await import("../../src/core/storage/store");
+  const save = vi.spyOn(store, "saveVault");
+  const separate = vi.spyOn(store, "saveNotice");
+  await app.bringOldPassword();
+  expect(save.mock.calls.map(([, , note]) => note)).toContain("old-password");
+  expect(separate).not.toHaveBeenCalled();
+  await app.session.lock();
+});

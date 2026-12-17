@@ -113,7 +113,7 @@ export class SyncController {
 
   dismissNotice = (): void => {
     this.set({ notice: null });
-    void this.session.setNotice(null);
+    void this.session.clearNotice();
   };
 
   /** 正本の候補を探し、利用者の選択を待つ。 */
@@ -221,16 +221,17 @@ export class SyncController {
     if (file.size > MAX_VAULT_BYTES) throw new VaultError("too-large"); // 取りに行く前に断る
     const bytes = await this.drive.download(fileId);
     try {
-      const note = await this.session.absorb(bytes, choice === "use-device" ? "sync" : choice, password, {
+      await this.session.absorb(bytes, choice === "use-device" ? "sync" : choice, password, {
         fileId,
         revision: file.revision,
       });
-      this.set({ ask: null, ...(note ? { notice: note } : {}) });
+      this.set({ ask: null, notice: this.session.notice });
     } catch (e) {
       if (password === undefined && e instanceof VaultError && e.code === "wrong-password") {
         this.set({ ask: { kind: "password", file, choice } });
         return;
       }
+      this.set({ notice: this.session.notice }); // 統合までは済んで、書き込みに失敗したとき
       throw e;
     }
   }
