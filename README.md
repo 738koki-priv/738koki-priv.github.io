@@ -68,4 +68,4 @@ npm audit
 - [利用者向けの手引き](docs/guide.md)
 - [判断の記録](docs/decisions.md)：仕様から外れた点と、補った点
 - [セキュリティレビューの手引き](docs/security-review.md)
-- 実機の確認項目：`docs/checklist-m1.md` 〜 `checklist-m6.md`
+- 実機の確認項目：`docs/checklist-m1.md` 〜 `checklist-m7.md`

@@ -426,8 +426,9 @@ export class Session {
     return this.commit(bytes, link);
   }
 
-  private async commit(bytes: ArrayBuffer, link?: SyncLink): Promise<number> {
+  private async commit(bytes: ArrayBuffer, from?: SyncLink): Promise<number> {
     const savedAt = Date.now();
+    const link = from && this.withAccount(from);
     await store.saveVault({ bytes, savedAt, rev: this.rev + 1 }, link);
     this.rev += 1;
     if (link) this.linkData = link;
@@ -460,10 +461,24 @@ export class Session {
   }
 
   async setLink(link: Omit<SyncLink, "syncedAt"> | null): Promise<void> {
-    const next = link && { ...link, syncedAt: Date.now() };
+    const next = link && this.withAccount({ ...link, syncedAt: Date.now() });
     await store.saveLink(next);
     this.linkData = next;
     this.publishSync();
+  }
+
+  /** 同じ正本とのつながりを書き直すときは、覚えたアカウントを引き継ぐ。 */
+  private withAccount(link: SyncLink): SyncLink {
+    const known = this.linkData;
+    if (link.account || !known?.account || known.fileId !== link.fileId) return link;
+    return { ...link, account: known.account };
+  }
+
+  /** 同期できたアカウントを覚える。最終同期時刻は動かさない。 */
+  async setAccount(account: string): Promise<void> {
+    if (!this.linkData) return;
+    this.linkData = { ...this.linkData, account };
+    await store.saveLink(this.linkData);
   }
 
   /** これから正本を、この端末の内容で置き換える。ほかの端末に、置き換えとして伝わるようにする。 */

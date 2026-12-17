@@ -84,6 +84,23 @@ export function SettingsPane({ snap }: { snap: SessionSnapshot }) {
         {isDriveConfigured() && (
           <Section title="Google Drive との同期">
             <DriveSettings snap={snap} />
+            {snap.sync && (
+              <>
+                <Choice
+                  label="ロック中に自動でつなぎ直す"
+                  value={settings.autoReconnect ? "on" : "off"}
+                  options={[
+                    ["on", "する"],
+                    ["off", "しない"],
+                  ]}
+                  onChange={(v) => updateSettings({ autoReconnect: v === "on" })}
+                />
+                <p className={s.note}>
+                  Drive
+                  の画面で、フォルダの名前を変えたり、別の場所へ移したりできます。共有フォルダには入れないでください。
+                </p>
+              </>
+            )}
           </Section>
         )}
 

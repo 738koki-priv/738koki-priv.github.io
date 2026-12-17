@@ -9,6 +9,8 @@ export const config = {
   googleRedirectUri: "https://738koki-priv.github.io/",
   driveScope: "https://www.googleapis.com/auth/drive.file",
   vaultFileName: "vault.kdbx",
+  /** 新しく Drive に置くときに作るフォルダ。作った後は、Drive の画面で名前も場所も変えられる */
+  driveFolderName: "MyVault",
   guideUrl: "https://github.com/738koki-priv/738koki-priv.github.io/blob/main/docs/guide.md",
 } as const;
 

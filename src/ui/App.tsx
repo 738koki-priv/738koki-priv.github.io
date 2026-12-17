@@ -31,6 +31,7 @@ export function App({ returned }: { returned: ReturnResult }) {
       .then(setSettings)
       .then(() => session.boot())
       .then(() => {
+        if (returned.kind === "silent") return returned.token ? sync.connect(returned.token) : undefined;
         if (returned.kind === "redirect") return sync.connect(returned.token);
         if (returned.kind === "error") setNotice(connectMessage(new OAuthError(returned.code)));
       })
@@ -138,7 +139,12 @@ export function App({ returned }: { returned: ReturnResult }) {
         </main>
       )}
       <UpdateBanner />
-      {phase === "setup" && <SetupScreen resumeDrive={returned.kind !== "none"} notice={notice} />}
+      {phase === "setup" && (
+        <SetupScreen
+          resumeDrive={returned.kind === "redirect" || returned.kind === "error"}
+          notice={notice}
+        />
+      )}
       {phase === "locked" && (
         <LockScreen
           notice={
