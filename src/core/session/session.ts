@@ -38,6 +38,9 @@ export interface SessionSnapshot {
 const EMPTY: ItemSummary[] = [];
 const QUICK_MAX_FAILURES = 3;
 
+/** 保存済みの保管庫と、その展開後の大きさ（Drive に送れるかを確かめるため。端末には保存しない） */
+export type SizedVault = StoredVault & { inflated: number };
+
 /** パスキーは作れたが、続けて PRF 出力を得るために、もう一度利用者の操作が要る。 */
 export interface PendingQuick {
   credentialId: ArrayBuffer;
@@ -75,6 +78,8 @@ export class Session {
   private note: AbsorbNote | null = null;
   /** 保存済みの保管庫の番号（StoredVault.rev） */
   private rev = 0;
+  /** 保存済みの保管庫の、番号ごとの展開後の大きさ。直近のものだけ */
+  private readonly sizes = new Map<number, number>();
 
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
@@ -117,12 +122,20 @@ export class Session {
       const saved = await store.loadVault();
       if (!saved) throw new VaultError("no-vault");
       const vault = await Vault.open(saved.bytes, await credentialsFromPassword(password));
+      await this.reload();
       this.open(vault, saved);
     });
     this.masterAt = Date.now();
     this.quickFailures = 0;
     this.set({ quickBlocked: false });
     if (this.quickData) await this.storeQuick({ ...this.quickData, masterAt: this.masterAt }).catch(() => {});
+  }
+
+  /** 起動した後に別のタブが変えたかもしれないので、解錠のたびに、知らせとつながりを読み直す（D-43）。 */
+  private async reload(): Promise<void> {
+    const [link, note] = await Promise.all([store.loadLink(), store.loadNotice()]);
+    this.linkData = link ?? null;
+    this.note = note ?? null;
   }
 
   /* ---------- クイック解錠 ---------- */
@@ -154,6 +167,7 @@ export class Session {
         }
         const hash = await unwrapCredentials(current, prf);
         const vault = await Vault.open(saved.bytes, await credentialsFromHash(hash));
+        await this.reload();
         this.open(vault, saved);
         this.masterAt = current.masterAt;
       });
@@ -246,35 +260,50 @@ export class Session {
     const incoming = await Vault.open(bytes, await this.credentialsFor(password), "file");
     const { upgraded } = incoming.adopt();
     // 端末に保管庫がなければ、ファイルのパスワードが、そのままマスターパスワードになる
-    let master: "same" | "kept" | "file" = "file";
+    let master = "file" as "same" | "kept" | "file";
     const replace = async () => {
-      await this.settle();
-      // 復元した内容で Drive の正本を黙って上書きしないよう、つながりを切る。つなぎ直すときに選んでもらう
-      if (this.linkData) await this.setLink(null);
-      await store.takeSnapshot(); // 読み込み直しを、後から取り消せるようにする
-      const old = this.vault;
-      if (old) master = await this.keepMaster(old, incoming);
-      const savedAt = await this.write(incoming);
-      this.start(incoming, savedAt);
-      old?.dispose();
-      if (password !== undefined) {
-        // 入力されたのがファイルだけのパスワードなら、マスターパスワードを確かめたことにはしない
-        if (master !== "kept") this.masterAt = Date.now();
-        // 保管庫を入れ替えたので、登録し直してもらう（ファイルのパスワードになった場合、包んであるのは前の資格情報）
-        if (this.quickData) await this.dropQuick();
+      // 待っている間にロックされたら、何も変えずに止める
+      const old = this.opened;
+      const check = () => {
+        if (!old || this.opened !== old) throw new VaultError("locked");
+      };
+      check();
+      if (this.dirty) {
+        this.dirty = false;
+        await this.write(old!).catch((e: unknown) => {
+          this.dirty = true;
+          throw e;
+        });
       }
+      await store.takeSnapshot(); // 読み込み直しを、後から取り消せるようにする
+      master = await this.keepMaster(old!, incoming);
+      const bytes = await incoming.toBytes();
+      check();
+      // 復元した内容で Drive の正本を黙って上書きしないよう、つながりを切る。つなぎ直すときに選んでもらう
+      const savedAt = await this.commit(bytes, incoming.inflatedSize, null);
+      old!.dispose();
+      this.vault = incoming;
+      this.dirty = false;
+      // 書き込みの間にロックされていたら、復元は済んでいるが、開いた状態には戻さない
+      if (this.snapshot.phase === "unlocked") this.start(incoming, savedAt);
     };
     try {
-      if (this.vault) await replace();
+      if (this.vault) await this.exclusive(replace);
       else {
         await this.withTab(async () => {
           if (await store.loadVault()) throw new VaultError("busy");
-          await replace();
+          this.start(incoming, await this.write(incoming));
         });
       }
     } catch (e) {
-      incoming.dispose();
+      if (this.vault !== incoming) incoming.dispose();
       throw e;
+    }
+    if (password !== undefined) {
+      // 入力されたのがファイルだけのパスワードなら、マスターパスワードを確かめたことにはしない
+      if (master !== "kept") this.masterAt = Date.now();
+      // 保管庫を入れ替えたので、登録し直してもらう（ファイルのパスワードになった場合、包んであるのは前の資格情報）
+      if (this.quickData) await this.dropQuick();
     }
     return { upgraded, count: this.snapshot.items.length, master: master === "file" ? "file" : "kept" };
   }
@@ -378,11 +407,19 @@ export class Session {
   /* ---------- 保存 ---------- */
 
   /** 保存済みの暗号化ファイルをそのまま返す。未保存の変更があれば書き終わるのを待つ。 */
-  async exportFile(): Promise<StoredVault> {
+  async exportFile(): Promise<SizedVault> {
     await this.flush();
     const saved = await store.loadVault();
     if (!saved) throw new VaultError("no-vault");
-    return saved;
+    return this.sized(saved);
+  }
+  private sized(saved: StoredVault): SizedVault {
+    return { ...saved, inflated: this.sizes.get(saved.rev) ?? this.inflatedSize };
+  }
+
+  /** いまの保管庫の、展開後の大きさ。 */
+  get inflatedSize(): number {
+    return this.vault?.inflatedSize ?? 0;
   }
 
   retrySave = (): void => this.persist();
@@ -426,15 +463,18 @@ export class Session {
 
   private async write(vault: Vault, link?: SyncLink): Promise<number> {
     const bytes = await vault.toBytes();
-    return this.commit(bytes, link);
+    return this.commit(bytes, vault.inflatedSize, link);
   }
 
-  private async commit(bytes: ArrayBuffer, from?: SyncLink): Promise<number> {
+  /** from が null なら、つながりを同時に切る。 */
+  private async commit(bytes: ArrayBuffer, inflated: number, from?: SyncLink | null): Promise<number> {
     const savedAt = Date.now();
     const link = from && this.withAccount(from);
     await store.saveVault({ bytes, savedAt, rev: this.rev + 1 }, link, this.note);
     this.rev += 1;
-    if (link) this.linkData = link;
+    this.sizes.set(this.rev, inflated);
+    this.sizes.delete(this.rev - 3);
+    if (link !== undefined) this.linkData = link;
     return savedAt;
   }
 
@@ -513,22 +553,24 @@ export class Session {
   }
 
   /** まだ正本に送っていない内容があれば、その暗号化済みのバイト列を返す。 */
-  async unsynced(): Promise<StoredVault | null> {
+  async unsynced(): Promise<SizedVault | null> {
     await this.flush();
     const saved = await store.loadVault();
-    return saved && saved.rev !== this.linkData?.syncedRev ? saved : null;
+    return saved && saved.rev !== this.linkData?.syncedRev ? this.sized(saved) : null;
   }
 
   /**
-   * Drive の正本を手元に取り込む。
-   *  sync: 手元に未同期の変更がなければ正本に置き換え、あれば統合する
+   * Drive の正本を手元に取り込む。受け入れ方の表は docs/decisions.md の D-40。
+   *  sync: 定期の同期。利用者に確かめずに従うのは、この端末のいまのパスワードを知る人が書いた正本だけ
    *  combine: 統合する / use-drive: 手元を捨てて正本を使う
+   * accept は、記録のないパスワードの正本に従ってよいと、利用者が確かめたとき（combine と use-drive だけ）。
    */
   async absorb(
     bytes: ArrayBuffer,
     how: "sync" | "combine" | "use-drive",
     password: string | undefined,
     from: { fileId: string; revision: string },
+    { accept = false }: { accept?: boolean } = {},
   ): Promise<void> {
     if (!this.opened) throw new VaultError("locked");
     const remote = await this.openRemote(bytes, password);
@@ -541,36 +583,44 @@ export class Session {
         const oldHash = local.copyPasswordHash();
         const newHash = remote.copyPasswordHash();
         try {
-          const differs = !sameBytes(oldHash.buffer, newHash.buffer);
           const sameOrigin = local.sharesOrigin(remote);
-          // この端末がやめたパスワードの正本からは、資格情報を受け取らない。置き換えにも使わない
-          const retired = differs && (await local.isRetired(newHash));
-          if (retired && (!sameOrigin || how === "use-drive")) throw new VaultError("retired-key");
+          const author = await this.authorOf(local, oldHash, remote, newHash);
+          if (author === "retired") {
+            if (how !== "sync" || !sameOrigin) throw new VaultError("retired-key");
+            return await this.resend(local, from);
+          }
+          if (author === "unknown") {
+            if (how === "sync") throw new VaultError("unknown-key");
+            if (!accept) throw new VaultError("confirm-key");
+          }
+
+          const differs = author !== "same";
           const changed = this.dirty || this.rev !== this.linkData?.syncedRev;
           const now = Date.now();
+          // ほかの端末が「この端末の保管庫を使う」で置き換えたか。古い版に残っている印は数えない
+          const reset = remote.hasResetUnknownTo(local, this.linkData?.syncedAt ?? 0);
+          if (how === "sync" && !sameOrigin && !reset) throw new VaultError("other-vault");
 
           // 置き換えてよいのは、利用者が選んだとき（この端末で、またはほかの端末で）と、
           // 置き換えても手元の内容を失わないときだけ
-          const covered = sameOrigin && remote.covers(local);
-          const replace =
-            how === "use-drive" ||
-            (how === "sync" &&
-              !changed &&
-              !retired &&
-              (!sameOrigin || covered || remote.hasResetUnknownTo(local)));
+          const covered = remote.covers(local);
+          const replace = how === "use-drive" || (how === "sync" && !changed && (covered || reset));
           const noticeBefore = this.note;
+          const restoreNotice = () => {
+            if (this.note) this.note = noticeBefore; // 待っている間に利用者が閉じたなら、閉じたまま
+          };
           if (replace) {
             if (how === "use-drive") {
               await store.takeSnapshot();
               this.dirty = false;
             } else if (!covered) {
-              await store.takeSnapshot(); // 別の保管庫か、ほかの端末が選んだ置き換え
+              await store.takeSnapshot();
               this.raiseNotice("replaced");
             }
             const link = { ...from, syncedRev: this.rev + 1, syncedAt: now };
             // 正本と同じバイト列を、そのまま置く
-            const savedAt = await this.commit(bytes, link).catch((e: unknown) => {
-              this.note = noticeBefore; // 置き換えられなかった
+            const savedAt = await this.commit(bytes, remote.inflatedSize, link).catch((e: unknown) => {
+              restoreNotice(); // 置き換えられなかった
               throw e;
             });
             this.set({ savedAt });
@@ -587,43 +637,35 @@ export class Session {
               this.publishItems();
               return;
             }
-            // 書き込みの間に編集があった。手元に正本を統合する（置き換えてはいないので、知らせない）
-            if (this.note) this.note = noticeBefore; // 書いている間に利用者が閉じたなら、閉じたまま
+            restoreNotice(); // 書き込みの間に編集があった。手元に正本を統合する（置き換えてはいないので、知らせない）
           } else {
             await store.takeSnapshot();
-            // 未同期の変更があるときは、ふつうの統合（この端末でパスワードを変えた直後も含む）なので知らせない
-            if (!changed && retired) this.raiseNotice("old-password");
-            else if (!changed && how === "sync") this.raiseNotice("recovered");
+            // 未同期の変更があるときは、ふつうの統合なので知らせない
+            if (!changed && how === "sync") this.raiseNotice("recovered");
+          }
+          try {
+            if (sameOrigin) local.merge(remote);
+            // もとが別なら正本を土台にする。ほかの端末から見て、正本の項目が別物に変わらないようにするため
+            else remote.merge(local);
+          } catch (e) {
+            restoreNotice(); // 統合していない
+            throw e;
           }
           if (sameOrigin) {
-            // パスワードが違うとき、どちらを残すか。手元でやめたものには戻らない。
-            // 相手が手元のものをやめていれば相手に合わせ、互いに知らなければ、後から変えたほうを残す
-            const adopt =
-              differs &&
-              !retired &&
-              ((await remote.isRetired(oldHash)) || local.passwordChangedAt <= remote.passwordChangedAt);
-            if (adopt) {
+            if (differs) {
               await local.retire(oldHash);
               local.setCredentials(await credentialsFromHash(newHash));
-              passwordChanged = true;
-            } else if (differs) await local.retire(newHash);
-            // やめたパスワードの正本は、それを知る相手が作ったものかもしれない。項目とグループだけを取り込む
-            local.merge(remote, { untrusted: retired });
-            remote.dispose();
+            }
           } else {
-            // もとが別なら正本を土台にする。ほかの端末から見て、正本の項目が別物に変わらないようにするため
             if (differs) await remote.retire(oldHash);
-            remote.merge(local);
             this.vault = remote;
             local.dispose();
-            passwordChanged = differs;
           }
+          passwordChanged = differs;
           this.publishItems();
           this.dirty = false;
           try {
-            // syncedRev を古いままにして、統合した結果が「未同期」になるようにする
-            const link = { ...from, syncedRev: -1, syncedAt: this.linkData?.syncedAt ?? now };
-            this.set({ savedAt: await this.write(this.vault ?? remote, link) });
+            await this.writeUnsynced(this.vault ?? remote, from);
           } catch (e) {
             this.dirty = true;
             throw e;
@@ -639,6 +681,46 @@ export class Session {
     if (passwordChanged && password !== undefined) this.masterAt = Date.now();
     // 包んであるのは前のマスターパスワードの資格情報なので、登録し直してもらう
     if (passwordChanged && this.quickData) await this.dropQuick();
+  }
+
+  /**
+   * 正本を書いた人が、どのパスワードを知っていたか。
+   *  same: この端末のいまのパスワード / inherited: それをやめて、新しいものに変えた（記録は、いまのパスワードを知らないと作れない）
+   *  retired: この端末がやめたパスワード / unknown: どれでもない
+   */
+  private async authorOf(
+    local: Vault,
+    oldHash: Uint8Array<ArrayBuffer>,
+    remote: Vault,
+    newHash: Uint8Array<ArrayBuffer>,
+  ): Promise<"same" | "retired" | "inherited" | "unknown"> {
+    if (sameBytes(oldHash.buffer, newHash.buffer)) return "same";
+    if (await local.isRetired(newHash)) return "retired";
+    if (await remote.isRetired(oldHash)) return "inherited";
+    return "unknown";
+  }
+
+  /**
+   * やめたパスワードの正本は、それを知る相手が作ったものかもしれないので、取り込まない。
+   * 知らせを出し、この端末の内容を送り直す。置き換えの印は付けない（ほかの端末の変更は、統合で戻る）。
+   */
+  private async resend(local: Vault, from: { fileId: string; revision: string }): Promise<void> {
+    const noticeBefore = this.note;
+    this.raiseNotice("old-password");
+    this.dirty = false;
+    try {
+      await this.writeUnsynced(local, from);
+    } catch (e) {
+      this.dirty = true;
+      if (this.note) this.note = noticeBefore; // 次の同期で、もう一度行う
+      throw e;
+    }
+  }
+
+  /** 見た正本の版を覚え、syncedRev を古いままにして、いまの内容が「未同期」になるように書く。続けて送られる。 */
+  private async writeUnsynced(vault: Vault, from: { fileId: string; revision: string }): Promise<void> {
+    const link = { ...from, syncedRev: -1, syncedAt: this.linkData?.syncedAt ?? Date.now() };
+    this.set({ savedAt: await this.write(vault, link) });
   }
 
   private credentialsFor(password: string | undefined) {
@@ -758,7 +840,11 @@ export class Session {
     await this.withTab(async () => {
       if (await store.loadVault()) throw new VaultError("busy");
       const vault = await Vault.open(bytes, await credentialsFromPassword(password), "drive");
-      await this.commit(bytes, { ...from, syncedRev: this.rev + 1, syncedAt: Date.now() });
+      await this.commit(bytes, vault.inflatedSize, {
+        ...from,
+        syncedRev: this.rev + 1,
+        syncedAt: Date.now(),
+      });
       this.masterAt = Date.now();
       this.open(vault, { bytes, savedAt: Date.now(), rev: this.rev });
     });
@@ -775,6 +861,7 @@ export class Session {
   private open(vault: Vault, saved: StoredVault): void {
     const { upgraded } = vault.adopt();
     this.rev = saved.rev;
+    this.sizes.set(saved.rev, vault.inflatedSize);
     this.publishSync();
     this.start(vault, saved.savedAt);
     if (upgraded) {

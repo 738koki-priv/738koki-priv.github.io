@@ -141,3 +141,24 @@ it("知らせは、保管庫と同じ1回の書き込みで保存される", asy
   expect(separate).not.toHaveBeenCalled();
   await app.session.lock();
 });
+
+/** 3回目のレビュー（2026-12-17）G-6 の受け入れテスト。 */
+it("先に開いてあった別のタブで解錠しても、残っていた知らせが出て、保存しても消えない", async () => {
+  const a = await withOldVersions();
+  const { store } = await import("../../src/core/storage/store");
+  const b = await launch(); // 別のタブ。ロック画面のまま
+  expect(b.notice()).toBeNull();
+  await a.bringOldPassword();
+  const { revision } = a.session.link!;
+  await a.session.lock();
+  expect(b.notice()).toBeNull();
+
+  await b.session.unlock(NEW);
+  expect(b.notice()).toBe("old-password");
+  expect(b.session.link!.revision).toBe(revision); // つながりも、いまのものになる
+  b.session.saveItem(null, draft({ title: "別のタブで追加" }));
+  await vi.waitFor(() => expect(b.session.getSnapshot().saveState).toBe("saved"), { timeout: 20_000 });
+  expect(await store.loadNotice()).toBe("old-password");
+  expect(b.notice()).toBe("old-password");
+  await b.session.lock();
+});

@@ -176,10 +176,60 @@ test("別の保管庫を持つ端末は、パスワードを確かめてから�
   await expect(other.getByRole("alert")).toContainText("パスワードが違います");
   await other.getByLabel("Drive 側のマスターパスワード", { exact: true }).fill(MASTER);
   await other.getByRole("button", { name: "続ける" }).click();
+  const confirm = other.getByRole("dialog");
+  await expect(confirm).toContainText("この端末のマスターパスワードを変えますか");
+  await confirm.getByRole("button", { name: "変える" }).click();
   await expect(rows(other)).toHaveCount(2);
   await synced(other);
   await page.getByRole("button", { name: /^同期済み/ }).click();
   await expect(rows(page)).toHaveCount(2);
+  await other.context().close();
+});
+
+test("パスワードを変える確認は取りやめられ、選び直せる。知らないパスワードは、定期の同期では受け入れない", async ({
+  page,
+  context,
+  browser,
+}) => {
+  const drive = new FakeDrive();
+  await mockGoogle(context, drive);
+  await createVault(page);
+  await addItem(page, "Wi-Fi", { "呼び名（必須）": "共有元" });
+  await toList(page);
+  await connectAndStore(page);
+
+  const other = await secondDevice(browser, drive);
+  await other.getByRole("button", { name: "新しく作る" }).click();
+  const mine = "a completely different one";
+  await other.getByLabel("マスターパスワード", { exact: true }).fill(mine);
+  await other.getByLabel("もう一度入力", { exact: true }).fill(mine);
+  await other.getByRole("button", { name: "次へ" }).click();
+  await other.getByRole("checkbox").check();
+  await other.getByRole("button", { name: "保管庫を作る" }).click();
+  await addItem(other, "Wi-Fi", { "呼び名（必須）": "もう一方" });
+  await settings(other);
+  await other.getByRole("button", { name: "Google Drive につなぐ" }).click();
+  await other.getByRole("button", { name: "つなぐ", exact: true }).click();
+  const driveSide = (p: Page) => p.getByLabel("Drive 側のマスターパスワード", { exact: true });
+  await driveSide(other).fill(MASTER);
+  await other.getByRole("button", { name: "続ける" }).click();
+  const dialog = other.getByRole("dialog");
+  await expect(dialog).toContainText("この端末のマスターパスワードを変えますか");
+  await dialog.getByRole("button", { name: "やめる" }).click();
+  await expect(driveSide(other)).toHaveValue("");
+  await expect(other.getByRole("alert")).toHaveCount(0);
+
+  await other.getByRole("button", { name: "選び直す" }).click();
+  await other.getByRole("radio", { name: /^この端末の保管庫を使う/ }).check();
+  await other.getByRole("button", { name: "つなぐ", exact: true }).click();
+  await dialog.getByRole("button", { name: "置き換える" }).click();
+  await synced(other);
+
+  await page.getByRole("button", { name: /^同期済み/ }).click();
+  await driveSide(page).fill(mine);
+  await page.getByRole("button", { name: "続ける" }).click();
+  await expect(page.getByRole("alert")).toContainText("使ったことのないマスターパスワード");
+  await expect(rows(page)).toHaveText(/共有元/);
   await other.context().close();
 });
 

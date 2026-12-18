@@ -4,7 +4,8 @@ import { useApp } from "./context";
 import { Icon } from "./Icon";
 import { errorMessage } from "./messages";
 import { PasswordInput } from "./PasswordInput";
-import { connectDrive, connectMessage, sync } from "./services";
+import { connectMessage } from "./drive-messages";
+import { connectDrive, sync } from "./services";
 import shared from "./shared.module.css";
 import s from "./Pane.module.css";
 

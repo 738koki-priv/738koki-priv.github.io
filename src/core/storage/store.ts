@@ -27,9 +27,8 @@ export interface SyncLink {
 /**
  * 正本を取り込んだときに、利用者に知らせること。閉じるまで残すので、種類だけを保存する。
  *  recovered: 正本に、この端末の同期済みの内容が欠けていた（古い版に戻された、ほかの端末に上書きされた）。統合して送り直す
- *  old-password: 正本が、やめたマスターパスワードのままだった。内容だけを取り込み、いまのパスワードで送り直す
- *  replaced: 正本が、ほかの端末の「この端末の保管庫を使う」で置き換えられたか、別の保管庫に置き換わっていた。
- *            写しを取って、その内容にした
+ *  old-password: 正本が、やめたマスターパスワードのものに戻されていた。取り込まずに、この端末の内容で送り直す
+ *  replaced: 正本が、ほかの端末の「この端末の保管庫を使う」で置き換えられた。写しを取って、その内容にした
  */
 export type AbsorbNote = "recovered" | "old-password" | "replaced";
 
@@ -113,12 +112,13 @@ export const store = {
     const saved = await run<StoredVault | undefined>("readonly", (s) => s.get("vault"));
     return saved && { ...saved, rev: saved.rev ?? 0 };
   },
-  /** 保管庫、つながり、同期の知らせを、どれかだけ書かれることのないように1回で書き込む。 */
-  saveVault: (v: StoredVault, link?: SyncLink, note?: AbsorbNote | null) =>
+  /** 保管庫、つながり、同期の知らせを、どれかだけ書かれることのないように1回で書き込む。null は消し、省くと触れない。 */
+  saveVault: (v: StoredVault, link?: SyncLink | null, note?: AbsorbNote | null) =>
     run("readwrite", (s) => {
       if (note) s.put(note, "notice");
       else if (note === null) s.delete("notice");
       if (link) s.put(link, "sync");
+      else if (link === null) s.delete("sync");
       return s.put(v, "vault");
     }),
   loadLink: () => run<SyncLink | undefined>("readonly", (s) => s.get("sync")),
@@ -129,7 +129,8 @@ export const store = {
   /** いまの保管庫を写しておく。古いものから消し、直近の5つを残す。 */
   async takeSnapshot(): Promise<void> {
     const [vault, list] = await Promise.all([this.loadVault(), this.loadSnapshots()]);
-    if (!vault) return;
+    // 取り込みに続けて失敗したときに、同じ写しで、前の写しを押し出さない
+    if (!vault || list[0]?.savedAt === vault.savedAt) return;
     const next = [{ bytes: vault.bytes, savedAt: vault.savedAt, takenAt: Date.now() }, ...list];
     await run("readwrite", (s) => s.put(next.slice(0, SNAPSHOTS_MAX), "snapshots"));
   },

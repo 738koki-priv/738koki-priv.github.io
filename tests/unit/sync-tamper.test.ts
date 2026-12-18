@@ -143,7 +143,7 @@ describe("S-01 やめたマスターパスワードには戻らない", () => {
     await a.session.lock();
   });
 
-  it("未同期の変更がある端末: 統合しても、前のパスワードでは送らない", async () => {
+  it("未同期の変更がある端末: 取り込まず、前のパスワードでは送らない", async () => {
     const { a, oldCopy } = await afterPasswordChange();
     await plant(oldCopy);
     a.session.saveItem(null, draft({ title: "変更後の項目", values: { Password: "s3cret" } }));

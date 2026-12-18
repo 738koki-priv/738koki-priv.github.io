@@ -4,6 +4,7 @@ import { wipe } from "../unlock/master-password";
 import {
   applyDefaultKdf,
   loadKdbx,
+  saveKdbx,
   kdbxweb,
   readKdf,
   stripIllegalXmlChars,
@@ -40,6 +41,8 @@ const RETIRED_PREFIX = "vaultApp.retiredKey.";
 const RETIRED_DOMAIN = new TextEncoder().encode("vault/retired-key/v1\0");
 /** 利用者が「この端末の保管庫を使う」で正本を置き換えた印。キーの末尾は乱数 */
 const RESET_PREFIX = "vaultApp.reset.";
+/** 印の値の形。Date.parse は "1" も日付（2001年）と読むので、先に形を確かめる */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/;
 
 async function retiredKeyName(hash: Uint8Array): Promise<string> {
   const input = new Uint8Array(RETIRED_DOMAIN.length + hash.length);
@@ -142,7 +145,11 @@ function touchLocation(entry: Entry, previous: Date | undefined): void {
 }
 
 export class Vault {
-  private constructor(private readonly db: kdbxweb.Kdbx) {}
+  private constructor(
+    private readonly db: kdbxweb.Kdbx,
+    /** 読み込んだか、最後に保存したときの、展開後の大きさ */
+    private inflated = 0,
+  ) {}
 
   static create(credentials: kdbxweb.Credentials, name = "保管庫"): Vault {
     const db = kdbxweb.Kdbx.create(credentials, name);
@@ -157,15 +164,16 @@ export class Vault {
     credentials: kdbxweb.Credentials,
     source: VaultSource = "device",
   ): Promise<Vault> {
-    let db: kdbxweb.Kdbx;
+    let loaded: Awaited<ReturnType<typeof loadKdbx>>;
     try {
-      db = await loadKdbx(bytes, credentials, source);
+      loaded = await loadKdbx(bytes, credentials, source);
     } catch (e) {
       wipe(credentials.passwordHash);
       throw toVaultError(e);
     }
+    const { db, inflated } = loaded;
     db.xml = undefined; // 読み込みに使った XML を抱え続けない
-    return new Vault(db);
+    return new Vault(db, inflated);
   }
 
   /** 外から取り込んだファイルを、このアプリの要件に合わせる。中身は変えない。 */
@@ -176,9 +184,15 @@ export class Vault {
   }
 
   async toBytes(): Promise<ArrayBuffer> {
-    const bytes = await this.db.save();
+    const { bytes, inflated } = await saveKdbx(this.db);
     this.db.xml = undefined;
+    this.inflated = inflated;
     return bytes;
+  }
+
+  /** 読み込んだか、最後に保存したときの、展開後の大きさ。Drive から受け取る側が数えるものと同じ。 */
+  get inflatedSize(): number {
+    return this.inflated;
   }
 
   /** クイック解錠で包むための、パスワードのハッシュの写し。受け取った側がゼロ埋めすること。 */
@@ -425,17 +439,9 @@ export class Vault {
    * ほかの端末で変わった保管庫を取り込む。どちらの変更も残す。
    * 同じ項目を両方で編集していたら、新しいほうを採り、古いほうは履歴に入れる。
    * もとが別々の保管庫なら、相手の項目を足す。
-   * untrusted は、やめたパスワードで開いた正本。それを知る相手が細工したものかもしれないので、項目とグループだけを取り込む。
-   *  - 消した記録は受け取らない。日時によらず編集より優先され、履歴も残らないため
-   *  - Meta（やめたパスワードの記録、置き換えの印、パスワードの変更日時、ごみ箱の指定、履歴の件数など）は手元のまま。
-   *    kdbxweb は日時の新しいほうを採るので、受け取ると、相手が未来の日時で記録を打ち消せる
    */
-  merge(other: Vault, { untrusted = false } = {}): void {
+  merge(other: Vault): void {
     if (!this.sharesOrigin(other)) return this.include(other);
-    if (untrusted) {
-      other.db.deletedObjects = [];
-      other.db.meta = this.db.meta; // 自分自身との統合になり、何も変わらない。other はこの後使わない
-    }
     const root = this.db.getDefaultGroup();
     // ファイルから読んだ側は秒までしか持たない。手元も秒にそろえないと、同じ版が別物に見える
     for (const entry of root.allEntries()) for (const e of [entry, ...entry.history]) truncateTimes(e);
@@ -453,8 +459,11 @@ export class Vault {
       // 手元の履歴はすべて残す。指定しないと、途中の版が相手側で消されたものとみなされる
       entry._editState = { added: entry.history.map((h) => h.lastModTime), deleted: [] };
     }
-    this.db.merge(other.db); // 履歴の件数も、ここで上限にそろう
-    this.db.removeLocalEditState();
+    try {
+      this.db.merge(other.db); // 履歴の件数も、ここで上限にそろう
+    } finally {
+      this.db.removeLocalEditState();
+    }
     // kdbxweb は、片方で移し（ごみ箱も含む）、もう片方で編集した項目の、移した日時を古いほうに戻すことがある。
     // 戻すと、移したほうの端末から見て「自分の内容が欠けた正本」になる（covers）。新しいほうを残す
     for (const entry of root.allEntries()) {
@@ -513,15 +522,26 @@ export class Vault {
     return !!this.db.meta.customData.get(key)?.value;
   }
 
-  /** これから正本を、この保管庫の内容で置き換える。ほかの端末が、置き換えとして受け取れるようにする。 */
+  /**
+   * これから正本を、この保管庫の内容で置き換える。ほかの端末が、置き換えとして受け取れるようにする。
+   * 値は作った時刻。古い版に残っている印を、いまの置き換えと見誤らないために使う。
+   */
   markReset(): void {
     const id = kdbxweb.ByteUtils.bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    this.db.meta.customData.set(RESET_PREFIX + id, { value: "1", lastModified: new Date() });
+    this.db.meta.customData.set(RESET_PREFIX + id, {
+      value: new Date().toISOString(),
+      lastModified: new Date(),
+    });
   }
 
-  /** other がまだ知らない置き換えの印を、この保管庫が持っているか */
-  hasResetUnknownTo(other: Vault): boolean {
-    return this.keysWith(RESET_PREFIX).some((key) => !other.hasMark(key));
+  /** other がまだ知らない、since 以後に作られた置き換えの印を、この保管庫が持っているか */
+  hasResetUnknownTo(other: Vault, since = 0): boolean {
+    return this.keysWith(RESET_PREFIX).some((key) => {
+      // 日時として読めないもの（0.8.0 までの "1" など）は、いちばん古いとみなす
+      const value = this.db.meta.customData.get(key)?.value ?? "";
+      const at = ISO_TIME.test(value) ? Date.parse(value) || 0 : 0;
+      return !other.hasMark(key) && at >= since;
+    });
   }
 
   /* ---------- やめたマスターパスワード ---------- */
@@ -577,11 +597,6 @@ export class Vault {
   keepMasterOf(current: Vault, credentials: kdbxweb.Credentials): void {
     this.setCredentials(credentials);
     this.db.meta.keyChanged = current.db.meta.keyChanged;
-  }
-
-  /** マスターパスワードを変えた日時。どちらの端末のパスワードを残すかを決めるのに使う */
-  get passwordChangedAt(): number {
-    return this.db.meta.keyChanged?.getTime() ?? 0;
   }
 
   /** マスターパスワードを変える。次の保存から、新しいものが要る。前のものは、やめたものとして記録する。 */

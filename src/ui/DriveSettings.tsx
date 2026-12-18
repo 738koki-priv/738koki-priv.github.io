@@ -1,16 +1,18 @@
 import { useRef, useState } from "react";
 import type { SessionSnapshot } from "../core/session/session";
+import { MAX_INFLATED_BYTES } from "../core/vault/engine";
 import { useApp } from "./context";
 import { DriveAsk } from "./DriveAsk";
 import { formatDateTime } from "./format";
 import { Icon } from "./Icon";
 import { errorMessage } from "./messages";
-import { connectDrive, connectMessage, sync, syncErrorMessage, useSync } from "./services";
+import { connectMessage, syncErrorMessage } from "./drive-messages";
+import { connectDrive, sync, useSync } from "./services";
 import shared from "./shared.module.css";
 import s from "./Pane.module.css";
 
 export function DriveSettings({ snap }: { snap: SessionSnapshot }) {
-  const { confirm, toast } = useApp();
+  const { confirm, session, toast } = useApp();
   const state = useSync();
   const [busy, setBusy] = useState(false);
 
@@ -58,6 +60,12 @@ export function DriveSettings({ snap }: { snap: SessionSnapshot }) {
         <p className={shared.error} role="alert">
           <Icon name="alert" size={18} />
           {syncErrorMessage(state)}
+        </p>
+      )}
+      {(snap.sync || state.connected) && session.inflatedSize > MAX_INFLATED_BYTES.drive * 0.75 && (
+        <p className={s.note}>
+          保管庫の大きさ：{(session.inflatedSize / 1024 / 1024).toFixed(1)} MiB（Drive に送れるのは、展開後{" "}
+          {MAX_INFLATED_BYTES.drive / 1024 / 1024} MiB まで）。KeePassXC で履歴や添付を減らせます。
         </p>
       )}
       {snap.sync && <p className={s.note}>最終同期：{formatDateTime(snap.sync.syncedAt)}</p>}
