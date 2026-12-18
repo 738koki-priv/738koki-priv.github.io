@@ -1,10 +1,12 @@
 import { useState } from "react";
+import { VaultError } from "../core/errors";
 import type { LinkChoice, SyncSnapshot } from "../core/sync/controller";
 import { useApp } from "./context";
 import { formatDateTime } from "./format";
 import { Icon } from "./Icon";
 import { PasswordInput } from "./PasswordInput";
-import { connectDrive, connectMessage, sync, syncErrorMessage, useSync } from "./services";
+import { connectMessage, syncErrorMessage } from "./drive-messages";
+import { connectDrive, sync, useSync } from "./services";
 import shared from "./shared.module.css";
 import s from "./Pane.module.css";
 
@@ -53,17 +55,29 @@ export function DriveAsk({ ask }: { ask: NonNullable<SyncSnapshot["ask"]> }) {
   );
 
   if (ask.kind === "password") {
-    const answer = () => void run(() => sync.answerPassword(password), "同期しました");
+    const relinking = ask.choice !== "sync";
+    const answer = () =>
+      void run(async () => {
+        try {
+          await sync.answerPassword(password);
+        } catch (e) {
+          if (!(e instanceof VaultError && e.code === "confirm-key")) throw e;
+          const ok = await confirm({
+            title: "この端末のマスターパスワードを変えますか",
+            body: "Drive の保管庫は、この保管庫で使ったことのないマスターパスワードのものです。続けると、この端末のマスターパスワードが、いま入力したパスワードに変わり、この端末の内容も、そのパスワードで暗号化して Drive に送ります。ほかの端末やアプリで自分が決めた、いま使っているマスターパスワードのときだけ、進めてください。前に使っていたパスワードなら、進めないでください。",
+            action: "変える",
+            danger: true,
+          });
+          if (ok) await sync.answerPassword(password, { accept: true });
+        }
+      }, "同期しました");
     return (
       <div className={s.register}>
         <h2>Drive の保管庫のマスターパスワード</h2>
         <p className={s.note}>
-          {ask.choice === "sync"
-            ? "Drive の保管庫は、この端末と違うマスターパスワードで暗号化されています。ほかの端末で変えたなら、新しいものを入力してください。この端末で変えた直後なら、前のものを入力してください。"
-            : "Drive の保管庫は、この端末と違うマスターパスワードで作られています。"}
-          {ask.choice === "sync"
-            ? "この端末でやめたパスワードには戻りません。"
-            : "これからは、この端末でも同じパスワードを使います。"}
+          {relinking
+            ? "Drive の保管庫は、この端末と違うマスターパスワードで作られています。つなぐと、これからは、この端末でも同じパスワードを使います。心当たりがなければ、入力せずに「選び直す」を押し、「この端末の保管庫を使う」を選んでください。"
+            : "Drive の保管庫は、この端末と違うマスターパスワードで暗号化されています。ほかの端末で、このアプリの中でマスターパスワードを変えたなら、新しいものを入力してください。この端末で変えた直後なら、前のものを入力してください（前のパスワードには戻りません）。どちらでもなければ、入力せずに、設定の「同期をやめる」で切り、つなぎ直して「この端末の保管庫を使う」を選んでください。"}
         </p>
         <PasswordInput
           label="Drive 側のマスターパスワード"
@@ -77,6 +91,16 @@ export function DriveAsk({ ask }: { ask: NonNullable<SyncSnapshot["ask"]> }) {
           <button type="button" className={shared.primary} disabled={!password || busy} onClick={answer}>
             {busy ? "確認しています…" : "続ける"}
           </button>
+          {relinking && (
+            <button
+              type="button"
+              className={shared.button}
+              disabled={busy}
+              onClick={() => void run(sync.look)}
+            >
+              選び直す
+            </button>
+          )}
         </div>
       </div>
     );

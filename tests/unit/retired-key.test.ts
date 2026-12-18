@@ -152,16 +152,20 @@ it.each(["sync", "use-drive"] as const)(
     const { a } = await afterPasswordChange();
     await replaceDrive();
     if (how === "sync") {
+      // 定期の同期では、知らないパスワードの正本に従わない
       await a.sync.sync();
       await a.quiet();
-      await a.sync.answerPassword(THIRD);
-    } else {
-      await a.sync.disconnect();
-      await a.sync.connect(TOKEN());
-      const { ask } = a.sync.getSnapshot();
-      if (ask?.kind !== "choose") throw new Error("no candidates");
-      await a.sync.link(ask.files[0]!, "use-drive", THIRD);
+      await expect(a.sync.answerPassword(THIRD)).rejects.toMatchObject({ code: "unknown-key" });
+      expect(a.titles()).toEqual(["古い項目"]);
     }
+    await a.sync.disconnect();
+    await a.sync.connect(TOKEN());
+    const { ask } = a.sync.getSnapshot();
+    if (ask?.kind !== "choose") throw new Error("no candidates");
+    const file = ask.files[0]!;
+    await expect(a.sync.link(file, "use-drive", THIRD)).rejects.toMatchObject({ code: "confirm-key" });
+    expect(a.titles()).toEqual(["古い項目"]);
+    await a.sync.link(file, "use-drive", THIRD, { accept: true });
     await a.settled();
     expect(a.titles()).toEqual(["別の保管庫の項目"]);
     expect(await read(current(), THIRD)).toEqual(["別の保管庫の項目"]);

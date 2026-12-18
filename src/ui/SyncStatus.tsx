@@ -2,7 +2,8 @@ import type { SessionSnapshot } from "../core/session/session";
 import { useApp } from "./context";
 import { formatRecent } from "./format";
 import { Icon, type IconName } from "./Icon";
-import { connectDrive, connectMessage, sync, useSync } from "./services";
+import { connectMessage } from "./drive-messages";
+import { connectDrive, sync, useSync } from "./services";
 import s from "./Workspace.module.css";
 
 /** 同期の状態と最終同期時刻。押すと、その状態で次にすることができる。 */

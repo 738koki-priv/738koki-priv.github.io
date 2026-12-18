@@ -4,7 +4,15 @@ export type VaultErrorCode =
   | "corrupt"
   | "unsupported"
   | "too-large"
+  /** 展開後の大きさが Drive の上限を超えるので、送らない（D-41） */
+  | "too-large-to-send"
   | "retired-key"
+  /** 定期の同期で、正本がこの保管庫に記録のないパスワードのものだった（D-40） */
+  | "unknown-key"
+  /** 定期の同期で、正本が別の保管庫に置き換わっていた（D-29） */
+  | "other-vault"
+  /** つなぎ直しで、正本が記録のないパスワードのものだった。利用者に確かめてから進める（D-40） */
+  | "confirm-key"
   | "reused-key"
   | "busy"
   | "no-vault"
@@ -28,3 +36,8 @@ export class VaultError extends Error {
     this.name = "VaultError";
   }
 }
+
+/** too-large のうち、ファイルではなく、展開した中身が上限を超えたもの。画面の文言を分けるために使う */
+export const INFLATED = "inflated";
+export const isInflated = (e: unknown): boolean =>
+  e instanceof VaultError && e.code === "too-large" && e.message === INFLATED;

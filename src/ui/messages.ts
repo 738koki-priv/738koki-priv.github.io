@@ -1,4 +1,4 @@
-import { VaultError, type VaultErrorCode } from "../core/errors";
+import { VaultError, isInflated, type VaultErrorCode } from "../core/errors";
 
 const MESSAGES: Record<VaultErrorCode, string> = {
   "wrong-password": "パスワードが違います。大文字・小文字と、入力モードを確かめてください。",
@@ -7,6 +7,13 @@ const MESSAGES: Record<VaultErrorCode, string> = {
   unsupported:
     "このファイルの暗号設定には対応していません。KeePassXC で標準の設定に変えてから読み込んでください。",
   "too-large": "ファイルが大きすぎるため、開きませんでした（上限 32 MB）。",
+  "too-large-to-send":
+    "保管庫が大きくなりすぎたため、Drive に送れません（展開後 8 MiB まで）。送ると、ほかの端末が受け取れなくなります。この端末の保管庫は、そのまま使えます。バックアップを書き出し、KeePassXC で履歴や添付を減らしてから、読み込み直してください。",
+  "unknown-key":
+    "Drive の保管庫は、この保管庫で使ったことのないマスターパスワードのものでした。安全のため、取り込みませんでした。この端末の内容とマスターパスワードは変わっていません。心当たりがなければ、設定の「同期をやめる」で切り、つなぎ直して「この端末の保管庫を使う」を選んでください。Google アカウントのパスワードと2段階認証、接続しているアプリも確かめてください。KeePassXC でマスターパスワードを変えた、または別の保管庫に置き換えた心当たりがあるときは、つなぎ直して「Drive の保管庫を使う」を選んでください。",
+  "other-vault":
+    "Drive の保管庫が、別の保管庫に置き換わっていました。ほかの端末で置き換えた直後でなければ、古い版に戻された可能性があります。安全のため、取り込みませんでした。この端末の内容は変わっていません。心当たりがなければ、設定の「同期をやめる」で切り、つなぎ直して「この端末の保管庫を使う」を選んでください。心当たりがあるときは、つなぎ直して「Drive の保管庫を使う」を選んでください。",
+  "confirm-key": "Drive の保管庫は、この保管庫で使ったことのないマスターパスワードのものです。",
   "retired-key":
     "Drive の保管庫は、この端末で以前にやめたマスターパスワードのものです。安全のため、取り込みませんでした。この端末の内容は変わっていません。Drive をこの端末の内容に戻すには、設定の「同期をやめる」で切ってからつなぎ直し、「この端末の保管庫を使う」を選んでください。",
   "reused-key": "以前に使ったマスターパスワードには戻せません。別のものにしてください。",
@@ -31,6 +38,8 @@ export const MASTER_FOLLOWED =
 
 /** 例外の中身は機密値を含みうるため画面に出さず、種類に応じた文言だけを返す。 */
 export function errorMessage(e: unknown): string {
+  if (isInflated(e))
+    return "中身を展開した大きさが上限（64 MiB）を超えるため、開きませんでした。KeePassXC で履歴や添付を減らしてから読み込んでください。";
   return e instanceof VaultError
     ? MESSAGES[e.code]
     : "処理を完了できませんでした。ページを再読み込みして、もう一度試してください。";

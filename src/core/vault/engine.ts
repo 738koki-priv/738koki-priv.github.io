@@ -3,9 +3,9 @@
  * kdbxweb を使う側は必ずこのファイル経由で import する。
  */
 import * as kdbxweb from "kdbxweb";
-import { VaultError } from "../errors";
+import { INFLATED, VaultError } from "../errors";
 import { runArgon2 } from "./argon2";
-import { inflatedSize } from "./inflate";
+import { declaredSize, inflatedSize } from "./inflate";
 
 /**
  * 標準の Argon2 パラメータ。iPhone 実機で、以前の標準（64 MiB・3回）が 0.11 秒だったため、
@@ -134,56 +134,118 @@ export function inspectHeader(bytes: ArrayBuffer, source: VaultSource): void {
 
 /*
  * 展開後の大きさに上限を設ける（D-37）。展開そのものは kdbxweb に任せ、その直前で大きさだけを確かめる。
- *  - KDBX4 の本文: 復号した結果が、そのまま展開に渡る
- *  - KDBX3 の本文: 復号した後、ブロックをつないだ結果が、展開に渡る
- *  - XML の中の圧縮された添付: 読み取るたびに展開される
- * 復号は読み込みごとに1回なので、そこで残りの枠を戻す。
+ *  - 本文: 復号した直後に数える。圧縮していない本文も、その大きさを数える
+ *  - XML の中の圧縮された添付: 読み取りを始める前に、まとめて数える
+ * 枠は読み込みごとに持つ。資格情報は1回の読み込みにだけ使うので、それで見分ける。
  */
+interface Load {
+  max: number;
+  used: number;
+  refuse: () => never;
+}
+interface Hooks {
+  loads: WeakMap<kdbxweb.Credentials, Load>;
+  /** 最後に保存したときの、暗号化する前の本文の大きさ（受け取る側が数えるものと同じ） */
+  saved: WeakMap<kdbxweb.Kdbx, number>;
+}
 interface FormatInternals {
   kdbx: kdbxweb.Kdbx;
   decryptData(data: ArrayBuffer, key: ArrayBuffer): Promise<ArrayBuffer>;
+  encryptData(data: ArrayBuffer, key: ArrayBuffer): Promise<ArrayBuffer>;
 }
-const format = kdbxweb.KdbxFormat.prototype as unknown as FormatInternals;
-const blocks = kdbxweb.HashedBlockTransform as { decrypt(data: ArrayBuffer): Promise<ArrayBuffer> };
-const { decryptData } = format;
-const { decrypt: joinBlocks } = blocks;
-// 差し込む先がなくなっていたら、上限が効かないまま動かさない
-if (typeof decryptData !== "function" || typeof joinBlocks !== "function")
-  throw new Error("kdbxweb internals changed");
 
-/** 読み込みごとの上限。資格情報は1回の読み込みにだけ使うので、それで見分ける */
-const inflateLimits = new WeakMap<kdbxweb.Credentials, number>();
-let inflateBudget = 0;
-const checkInflate = (gz: ArrayBuffer | Uint8Array): void => {
-  inflateBudget -= inflatedSize(new Uint8Array(gz), inflateBudget);
-};
-const isGzip = (data: ArrayBuffer): boolean => {
-  const [a, b] = new Uint8Array(data);
-  return a === 0x1f && b === 0x8b;
-};
+/**
+ * kdbxweb の関数を差し替える。モジュールを読み直しても（テスト）重ねて包まないよう、
+ * 差し替えは1回だけにして、台帳を kdbxweb の側に置いて共有する。
+ */
+function installHooks(): Hooks {
+  const KEY = Symbol.for("vaultApp.hooks");
+  const format = kdbxweb.KdbxFormat.prototype as unknown as FormatInternals & { [KEY]?: Hooks };
+  if (format[KEY]) return format[KEY];
+  const kdbx = kdbxweb.Kdbx.prototype;
+  const { decryptData, encryptData } = format;
+  const { loadFromXml } = kdbx;
+  // 差し込む先がなくなっていたら、上限が効かないまま動かさない
+  if ([decryptData, encryptData, loadFromXml].some((f) => typeof f !== "function"))
+    throw new Error("kdbxweb internals changed");
 
-format.decryptData = async function (data, key) {
-  const plain = await decryptData.call(this, data, key);
-  inflateBudget = inflateLimits.get(this.kdbx.credentials) ?? MAX_INFLATED_BYTES.drive;
-  const { versionMajor, compression } = this.kdbx.header;
-  if (versionMajor === 4 && compression === kdbxweb.Consts.CompressionAlgorithm.GZip) checkInflate(plain);
-  return plain;
-};
-blocks.decrypt = async (data) => {
-  const body = await joinBlocks(data);
-  if (isGzip(body)) checkInflate(body); // 圧縮していない本文は XML なので、gzip の印では始まらない
-  return body;
-};
+  const hooks: Hooks = { loads: new WeakMap(), saved: new WeakMap() };
+  const { GZip } = kdbxweb.Consts.CompressionAlgorithm;
+  const count = (load: Load, data: Uint8Array, gzip: boolean): void => {
+    const left = load.max - load.used;
+    if (!gzip && data.length > left) load.refuse();
+    load.used += gzip ? inflatedSize(data, left, load.refuse) : data.length;
+  };
 
-/** ヘッダーを確かめ、展開後の大きさに上限を付けて読み込む。 */
-export function loadKdbx(
+  format.decryptData = async function (data, key) {
+    const plain = await decryptData.call(this, data, key);
+    const load = hooks.loads.get(this.kdbx.credentials);
+    if (!load) return plain;
+    const body = this.kdbx.versionMajor === 4 ? plain : await joinBlocksV3(this.kdbx, plain);
+    if (body) count(load, new Uint8Array(body), this.kdbx.header.compression === GZip);
+    return plain;
+  };
+  format.encryptData = function (data, key) {
+    const body = new Uint8Array(data);
+    const gzip = this.kdbx.header.compression === GZip;
+    hooks.saved.set(this.kdbx, gzip ? declaredSize(body) : body.length);
+    return encryptData.call(this, data, key);
+  };
+  kdbx.loadFromXml = function (ctx) {
+    const load = hooks.loads.get(this.credentials);
+    if (load && this.xml) for (const gz of compressedBinaries(this.xml)) count(load, gz, true);
+    return loadFromXml.call(this, ctx);
+  };
+  format[KEY] = hooks;
+  return hooks;
+}
+
+/** KDBX3 の本文は、先頭の照合用のバイト列の後に、ブロックに分かれて入っている。つないだものを返す。 */
+async function joinBlocksV3(kdbx: kdbxweb.Kdbx, plain: ArrayBuffer): Promise<ArrayBuffer | null> {
+  const start = kdbx.header.streamStartBytes;
+  if (!start || !kdbxweb.ByteUtils.arrayBufferEquals(plain.slice(0, start.byteLength), start)) return null; // パスワードが違う。この後 kdbxweb が断る
+  return kdbxweb.HashedBlockTransform.decrypt(plain.slice(start.byteLength));
+}
+
+/** XML の中で、別に圧縮されている添付。印の読み方は kdbxweb に合わせる（保護された値と参照は展開されない）。 */
+function* compressedBinaries(xml: Document): Generator<Uint8Array> {
+  for (const binary of Array.from(xml.getElementsByTagName("Binary"))) {
+    for (const node of [binary, ...Array.from(binary.getElementsByTagName("Value"))]) {
+      const el = node as Element & { protectedValue?: unknown };
+      if (el.protectedValue || el.getAttribute("Ref") || !el.textContent) continue;
+      if (kdbxweb.XmlUtils.strToBoolean(el.getAttribute("Compressed")))
+        yield kdbxweb.ByteUtils.base64ToBytes(el.textContent);
+    }
+  }
+}
+
+const hooks = installHooks();
+
+/** ヘッダーを確かめ、展開後の大きさに上限を付けて読み込む。inflated は、数えた大きさ。 */
+export async function loadKdbx(
   bytes: ArrayBuffer,
   credentials: kdbxweb.Credentials,
   source: VaultSource,
-): Promise<kdbxweb.Kdbx> {
+): Promise<{ db: kdbxweb.Kdbx; inflated: number }> {
   inspectHeader(bytes, source);
-  inflateLimits.set(credentials, MAX_INFLATED_BYTES[source]);
-  return kdbxweb.Kdbx.load(bytes, credentials);
+  const load: Load = {
+    max: MAX_INFLATED_BYTES[source],
+    used: 0,
+    refuse: () => {
+      throw new VaultError("too-large", INFLATED);
+    },
+  };
+  hooks.loads.set(credentials, load);
+  const db = await kdbxweb.Kdbx.load(bytes, credentials);
+  return { db, inflated: load.used };
+}
+
+/** 暗号化したファイルと、その展開後の大きさを返す。大きさは、Drive から受け取る側が数えるものと同じ。 */
+export async function saveKdbx(db: kdbxweb.Kdbx): Promise<{ bytes: ArrayBuffer; inflated: number }> {
+  const bytes = await db.save();
+  const inflated = hooks.saved.get(db);
+  if (inflated === undefined) throw new Error("kdbxweb internals changed");
+  return { bytes, inflated };
 }
 
 /*
@@ -209,20 +271,6 @@ xmlUtils.getTags = (node: Node): string[] =>
     .split(/[;,]/)
     .map((t) => t.trim())
     .filter(Boolean);
-
-const { getProtectedBinary } = xmlUtils;
-xmlUtils.getProtectedBinary = (node) => {
-  const el = node as Element & { protectedValue?: unknown };
-  // 圧縮の印の読み方は kdbxweb に合わせる（保護された値と参照は展開されない）
-  if (
-    !el.protectedValue &&
-    !el.getAttribute("Ref") &&
-    el.textContent &&
-    xmlUtils.strToBoolean(el.getAttribute("Compressed"))
-  )
-    checkInflate(kdbxweb.ByteUtils.base64ToBytes(el.textContent));
-  return getProtectedBinary(node);
-};
 
 /** XML に書けない文字。1文字でも混ざると、保存したファイルが二度と開けなくなる。 */
 export function stripIllegalXmlChars(s: string): string {

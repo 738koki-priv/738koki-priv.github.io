@@ -249,7 +249,9 @@ describe("すでに保管庫のある端末をつなぐ", () => {
     expect(c.sync.getSnapshot().ask).toMatchObject({ kind: "password", choice: "combine" });
     await expect(c.sync.answerPassword("wrong password!!")).rejects.toMatchObject({ code: "wrong-password" });
     expect(c.titles()).toEqual(["C"]);
-    await c.sync.answerPassword(PASSWORD);
+    await expect(c.sync.answerPassword(PASSWORD)).rejects.toMatchObject({ code: "confirm-key" });
+    expect(c.titles()).toEqual(["C"]);
+    await c.sync.answerPassword(PASSWORD, { accept: true });
     await c.settled();
     await a.sync.sync();
     for (const d of [a, c]) expect(d.titles()).toEqual(["C", "共通"]);
@@ -260,7 +262,7 @@ describe("すでに保管庫のある端末をつなぐ", () => {
 
   it("Drive の保管庫を使う: 手元の写しを取ってから置き換える", async () => {
     const { c } = await second("use-drive");
-    await c.sync.answerPassword(PASSWORD);
+    await c.sync.answerPassword(PASSWORD, { accept: true });
     await c.settled();
     expect(c.titles()).toEqual(["共通"]);
     const { store } = await import("../../src/core/storage/store");
@@ -274,7 +276,13 @@ describe("すでに保管庫のある端末をつなぐ", () => {
     await a.sync.sync();
     expect(a.sync.getSnapshot().ask).toMatchObject({ kind: "password", choice: "sync" });
     expect(a.titles()).toEqual(["共通"]);
-    await a.sync.answerPassword(OTHER);
+    await expect(a.sync.answerPassword(OTHER)).rejects.toMatchObject({ code: "unknown-key" });
+    expect(a.titles()).toEqual(["共通"]);
+    await a.sync.disconnect();
+    await a.sync.connect(TOKEN());
+    const { ask } = a.sync.getSnapshot();
+    if (ask?.kind !== "choose") throw new Error("no candidates");
+    await a.sync.link(ask.files[0]!, "use-drive", OTHER, { accept: true });
     await a.settled();
     expect(a.titles()).toEqual(["C"]);
   });
@@ -298,6 +306,20 @@ describe("マスターパスワードの変更と同期", () => {
     expect(a.titles()).toEqual(["B", "共通"]);
   });
 
+  /** A は B の変更を取り込まずに送り直す。B が新しいパスワードで同期すると、A にも届く */
+  async function bringsBack(a: Device, b: Device) {
+    expect(a.titles()).toEqual(["共通"]);
+    expect(a.sync.getSnapshot().notice).toBe("old-password");
+    await b.sync.sync();
+    expect(b.sync.getSnapshot().ask?.kind).toBe("password");
+    await b.sync.answerPassword(NEXT);
+    await b.settled();
+    expect(b.titles()).toEqual(["B", "共通"]);
+    await a.sync.sync();
+    await a.settled();
+    expect(a.titles()).toEqual(["B", "共通"]);
+  }
+
   it("変えた直後に、前のパスワードの正本が届いても、新しいパスワードを残す", async () => {
     const [a, b] = await pair();
     drive.failures = [0, 0, 0];
@@ -308,7 +330,7 @@ describe("マスターパスワードの変更と同期", () => {
     await a.sync.sync();
     await a.settled();
     expect(a.sync.getSnapshot().ask).toBeNull();
-    expect(a.titles()).toEqual(["B", "共通"]);
+    await bringsBack(a, b);
     await a.session.lock();
     await expect(a.session.unlock(PASSWORD)).rejects.toMatchObject({ code: "wrong-password" });
     await a.session.unlock(NEXT);
@@ -326,7 +348,7 @@ describe("マスターパスワードの変更と同期", () => {
     await vi.waitFor(() => expect(a.sync.getSnapshot().ask?.kind).toBe("password"), 20_000);
     await a.sync.answerPassword(PASSWORD);
     await a.settled();
-    expect(a.titles()).toEqual(["B", "共通"]);
+    await bringsBack(a, b);
     await a.session.lock();
     await a.session.unlock(NEXT);
   });

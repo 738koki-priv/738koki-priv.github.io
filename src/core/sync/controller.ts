@@ -2,10 +2,10 @@
  * 同期の進行役。いつ同期するか、Drive の正本と手元をどうそろえるかを決める。
  * 保管庫の中身と保存は Session が、通信は DriveClient が受け持つ。
  */
-import { VaultError, type VaultErrorCode } from "../errors";
-import type { Session } from "../session/session";
+import { INFLATED, VaultError, isInflated, type VaultErrorCode } from "../errors";
+import type { Session, SizedVault } from "../session/session";
 import { store, type AbsorbNote } from "../storage/store";
-import { MAX_VAULT_BYTES } from "../vault/engine";
+import { MAX_INFLATED_BYTES, MAX_VAULT_BYTES } from "../vault/engine";
 import { DriveClient, DriveError, type DriveErrorCode, type DriveFile } from "./drive";
 import type { AccessToken } from "./oauth";
 
@@ -21,7 +21,7 @@ export interface SyncSnapshot {
   status: "idle" | "syncing" | "waiting" | "error";
   error: DriveErrorCode | "local" | null;
   /** error が local のとき、その理由（画面の文言を選ぶため） */
-  detail: VaultErrorCode | null;
+  detail: VaultErrorCode | typeof INFLATED | null;
   /** 利用者の判断を待っていること */
   ask:
     | null
@@ -70,6 +70,7 @@ export class SyncController {
       const erased = before.phase === "unlocked" && now.phase === "setup";
       if (before.phase === "loading" && now.phase !== "loading") this.set({ notice: session.notice });
       before = now;
+      if (opened) this.set({ notice: session.notice }); // 別のタブが残した知らせ
       if (erased) {
         this.dropToken(); // 端末のデータを消したら、接続も知らせも残さない
         this.set({ notice: null });
@@ -128,22 +129,32 @@ export class SyncController {
   createInDrive = (): Promise<void> =>
     this.guard(async () => {
       const stored = await this.session.exportFile();
+      this.checkSendable(stored);
       const file = await this.drive.create(stored.bytes);
       await this.session.setLink({ fileId: file.id, revision: file.revision, syncedRev: stored.rev });
       this.set({ ask: null });
     });
 
-  /** 既存の正本とつなぐ。パスワードが違えば ask が password になる。 */
-  link = (file: DriveFile, choice: LinkChoice, password?: string): Promise<void> =>
+  /**
+   * 既存の正本とつなぐ。パスワードが違えば ask が password になる。
+   * 正本がこの保管庫に記録のないパスワードのものなら confirm-key になる。利用者に確かめてから accept を付けて呼び直す。
+   */
+  link = (
+    file: DriveFile,
+    choice: LinkChoice,
+    password?: string,
+    options?: { accept?: boolean },
+  ): Promise<void> =>
     this.guard(async () => {
       if (choice === "use-device") {
+        this.checkSendable(await this.session.exportFile());
         const { revision } = await this.drive.stat(file.id);
         this.session.markReset();
         await this.session.setLink({ fileId: file.id, revision, syncedRev: -1 });
         this.set({ ask: null });
         return this.rounds();
       }
-      await this.take(file.id, choice, password);
+      await this.take(file.id, choice, password, options);
       await this.rounds();
     });
 
@@ -161,12 +172,12 @@ export class SyncController {
     }
   }
 
-  /** パスワードの確認待ちから、続きを行う。 */
-  async answerPassword(password: string): Promise<void> {
+  /** パスワードの確認待ちから、続きを行う。accept は link と同じ。 */
+  async answerPassword(password: string, options?: { accept?: boolean }): Promise<void> {
     const { ask } = this.snapshot;
     if (ask?.kind !== "password") return;
     await this.guard(async () => {
-      await this.take(ask.file.id, ask.choice, password);
+      await this.take(ask.file.id, ask.choice, password, options);
       await this.rounds();
     });
   }
@@ -204,6 +215,7 @@ export class SyncController {
       }
       const stored = await this.session.unsynced();
       if (stored) {
+        this.checkSendable(stored);
         const { revision } = await this.drive.update(link.fileId, stored.bytes);
         await this.session.setLink({ ...link, revision, syncedRev: stored.rev });
         if (await this.session.unsynced()) continue; // 送っている間に変更があった
@@ -215,16 +227,24 @@ export class SyncController {
     throw new DriveError("retry");
   }
 
+  /** ほかの端末が受け取れない大きさのものは、送らない（D-41）。 */
+  private checkSendable({ inflated }: SizedVault): void {
+    if (inflated > MAX_INFLATED_BYTES.drive) throw new VaultError("too-large-to-send");
+  }
+
   /** 正本を取り込む。資格情報が合わなければ、パスワードを尋ねる状態にする。 */
-  private async take(fileId: string, choice: LinkChoice | "sync", password?: string): Promise<void> {
+  private async take(
+    fileId: string,
+    choice: LinkChoice | "sync",
+    password?: string,
+    options?: { accept?: boolean },
+  ): Promise<void> {
     const file = await this.drive.stat(fileId);
     if (file.size > MAX_VAULT_BYTES) throw new VaultError("too-large"); // 取りに行く前に断る
     const bytes = await this.drive.download(fileId);
     try {
-      await this.session.absorb(bytes, choice === "use-device" ? "sync" : choice, password, {
-        fileId,
-        revision: file.revision,
-      });
+      const from = { fileId, revision: file.revision };
+      await this.session.absorb(bytes, choice === "use-device" ? "sync" : choice, password, from, options);
       this.set({ ask: null, notice: this.session.notice });
     } catch (e) {
       if (password === undefined && e instanceof VaultError && e.code === "wrong-password") {
@@ -296,15 +316,16 @@ export class SyncController {
   }
 
   private fail(e: unknown): void {
-    if (e instanceof VaultError && (e.code === "locked" || e.code === "wrong-password")) {
-      // 途中でロックしたら、次に開いたときに続ける。パスワード違いは入力した画面で知らせる
+    if (e instanceof VaultError && ["locked", "wrong-password", "confirm-key"].includes(e.code)) {
+      // 途中でロックしたら、次に開いたときに続ける。パスワード違いと確認は、入力した画面で知らせる
       this.set({ status: "idle", error: null });
     } else if (e instanceof DriveError) {
       if (e.code === "auth") this.dropToken();
       const missing = e.code === "missing" && this.session.link;
       this.set({ status: "error", error: e.code, ...(missing ? { ask: { kind: "missing" } } : {}) });
     } else {
-      this.set({ status: "error", error: "local", detail: e instanceof VaultError ? e.code : null });
+      const detail = isInflated(e) ? INFLATED : e instanceof VaultError ? e.code : null;
+      this.set({ status: "error", error: "local", detail });
     }
   }
 

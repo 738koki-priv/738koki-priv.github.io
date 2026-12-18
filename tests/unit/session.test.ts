@@ -153,3 +153,66 @@ it("クライアントID がプレースホルダーの間は Drive を無効に
   expect(isDriveConfigured("123-abc.apps.googleusercontent.com")).toBe(true);
   expect(config.driveScope).toBe("https://www.googleapis.com/auth/drive.file");
 });
+
+/** 3回目のレビュー（2026-12-17）G-7 の受け入れテスト。 */
+describe("復元の途中でロックが重なったとき", () => {
+  const NEXT = "a brand new master password 2026";
+  const LINK = { fileId: "f", revision: "1", syncedRev: 1 };
+
+  /** 前のパスワードのバックアップと、パスワードを変えて Drive とつながった端末 */
+  async function prepared() {
+    const s = new Session();
+    await s.create(PASSWORD);
+    s.saveItem(null, draft({ title: "古い項目" }));
+    const backup = (await s.exportFile()).bytes.slice(0);
+    await s.changeMaster(PASSWORD, NEXT);
+    s.saveItem(null, draft({ title: "変更後の項目" }));
+    await s.flush();
+    await s.setLink(LINK);
+    return { s, backup };
+  }
+  const titles = (s: Session) =>
+    s
+      .getSnapshot()
+      .items.map((i) => i.title)
+      .sort();
+
+  it("止めて、保管庫もパスワードもつながりも変えず、ロックのままにする", async () => {
+    const { s, backup } = await prepared();
+    const take = store.takeSnapshot.bind(store);
+    let locked: Promise<void> | undefined;
+    const spy = vi.spyOn(store, "takeSnapshot").mockImplementationOnce(async () => {
+      locked = s.lock();
+      return take();
+    });
+    await expect(s.importFile(backup, PASSWORD)).rejects.toMatchObject({ code: "locked" });
+    spy.mockRestore();
+    await locked;
+    expect(s.getSnapshot()).toMatchObject({ phase: "locked", items: [] });
+    expect(await store.loadLink()).toMatchObject(LINK);
+    await expect(s.unlock(PASSWORD)).rejects.toMatchObject({ code: "wrong-password" });
+    await s.unlock(NEXT);
+    expect(titles(s)).toEqual(["古い項目", "変更後の項目"].sort());
+    expect(s.link).toMatchObject(LINK);
+    await s.lock();
+  });
+
+  it("書き込みの間にロックされたら、復元は済ませるが、開いた状態には戻さない", async () => {
+    const { s, backup } = await prepared();
+    const save = store.saveVault.bind(store);
+    let locked: Promise<void> | undefined;
+    const spy = vi.spyOn(store, "saveVault").mockImplementationOnce(async (...args) => {
+      locked = s.lock();
+      return save(...args);
+    });
+    await s.importFile(backup, PASSWORD);
+    spy.mockRestore();
+    await locked;
+    expect(s.getSnapshot()).toMatchObject({ phase: "locked", items: [], sync: null });
+    await expect(s.unlock(PASSWORD)).rejects.toMatchObject({ code: "wrong-password" });
+    await s.unlock(NEXT); // マスターパスワードは、いまのまま
+    expect(titles(s)).toEqual(["古い項目"]);
+    await expect(s.changeMaster(NEXT, PASSWORD)).rejects.toMatchObject({ code: "reused-key" });
+    await s.lock();
+  });
+});

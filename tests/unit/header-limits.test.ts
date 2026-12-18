@@ -268,3 +268,64 @@ describe("F-C 展開後の大きさに上限を設ける", () => {
     await opens(await fileWithBody((gz) => gz, 3), "file");
   });
 });
+
+/** 3回目のレビュー（2026-12-17）G-5・G-8 の受け入れテスト。 */
+describe("G-5・G-8 上限の数え方", () => {
+  /** 約 size の大きさの保管庫。gzip で圧縮するか、しないか */
+  async function sized(size: number, compress: boolean, version: 3 | 4 = 4): Promise<ArrayBuffer> {
+    const db = kdbxweb.Kdbx.create(await creds(), "t");
+    if (version === 3) {
+      db.setVersion(3);
+      db.header.keyEncryptionRounds = 1;
+    } else db.setKdf(KdfId.Argon2id);
+    const { GZip, None } = kdbxweb.Consts.CompressionAlgorithm;
+    db.header.compression = compress ? GZip : None;
+    db.createEntry(db.getDefaultGroup()).fields.set("Notes", "x".repeat(size));
+    return db.save();
+  }
+  const opens = async (bytes: ArrayBuffer, source: Source) =>
+    expect(open(bytes, await creds(), source)).resolves.toBeDefined();
+  const refuses = async (bytes: ArrayBuffer, source: Source) =>
+    expect(open(bytes, await creds(), source)).rejects.toMatchObject({
+      code: "too-large",
+      message: "inflated",
+    });
+
+  it("圧縮していない本文にも、Drive の上限が効く", async () => {
+    const large = await sized(9 * MIB, false);
+    await refuses(large, "drive");
+    await opens(large, "file");
+    await opens(await sized(5 * MIB, false), "drive");
+  });
+
+  it("KDBX3 の圧縮していない本文にも、上限が効く", async () => {
+    const { MAX_INFLATED_BYTES } = await import("../../src/core/vault/engine");
+    const before = MAX_INFLATED_BYTES.file;
+    const bytes = await sized(2 * MIB, false, 3);
+    await opens(bytes, "file");
+    MAX_INFLATED_BYTES.file = MIB;
+    await refuses(bytes, "file").finally(() => (MAX_INFLATED_BYTES.file = before));
+  });
+
+  it("上限の違う読み込みが重なっても、取り違えない", async () => {
+    const large = await sized(9 * MIB, true);
+    for (let i = 0; i < 3; i++) {
+      await Promise.all([opens(large, "device"), refuses(large, "drive"), opens(large, "file")]);
+    }
+  });
+
+  it("モジュールを読み直しても、包みが重ならず、出どころの上限が当たる", async () => {
+    const large = await sized(9 * MIB, true);
+    for (let i = 0; i < 2; i++) {
+      vi.resetModules();
+      const fresh = await import("../../src/core/vault/vault");
+      const { VaultError: FreshError } = await import("../../src/core/errors");
+      await expect(fresh.Vault.open(large, await creds(), "device")).resolves.toBeInstanceOf(fresh.Vault);
+      await expect(fresh.Vault.open(large, await creds(), "drive")).rejects.toBeInstanceOf(FreshError);
+      await expect(fresh.Vault.open(large, await creds(), "drive")).rejects.toMatchObject({
+        code: "too-large",
+      });
+    }
+    await opens(large, "device"); // 先に読み込んだほうも、自分の上限のまま
+  });
+});

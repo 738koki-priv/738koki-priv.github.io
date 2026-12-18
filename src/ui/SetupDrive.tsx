@@ -3,9 +3,9 @@ import type { DriveFile } from "../core/sync/drive";
 import { DriveError } from "../core/sync/drive";
 import { FileSummary } from "./DriveAsk";
 import { Icon } from "./Icon";
-import { errorMessage } from "./messages";
 import { PasswordInput } from "./PasswordInput";
-import { DRIVE_ERRORS, connectDrive, connectMessage, sync, useSync } from "./services";
+import { DRIVE_ERRORS, connectMessage, openFirstMessage } from "./drive-messages";
+import { connectDrive, sync, useSync } from "./services";
 import s from "./Gate.module.css";
 
 /** 2台目以降の端末で、Drive にある保管庫を開く。 */
@@ -45,7 +45,7 @@ export function SetupDrive({
     void run(async () => {
       await sync.openFirst(file, password);
       void navigator.storage?.persist?.().catch(() => false);
-    }, errorMessage);
+    }, openFirstMessage);
   };
   const shown = error ?? (syncError && !busy ? DRIVE_ERRORS[syncError] : null);
 
